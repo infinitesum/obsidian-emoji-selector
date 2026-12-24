@@ -106,6 +106,8 @@ export interface EmojiSelectorSettings {
     customLocalEmojiTemplate: string;
     /** Maximum number of recent emojis to keep */
     maxRecentEmojis: number;
+    /** Show the horizontally scrolling random strip. */
+    enableRandomEmojis: boolean;
     /** Enable recent emojis feature */
     enableRecentEmojis: boolean;
     /** Prefer recent emojis over remembered collection when opening picker */
@@ -136,6 +138,7 @@ export const DEFAULT_SETTINGS: EmojiSelectorSettings = {
     customEmojiTemplate: '',
     customLocalEmojiTemplate: '',
     maxRecentEmojis: 20,
+    enableRandomEmojis: true,
     enableRecentEmojis: true,
     preferRecentOverRemembered: false,
     enableQuickInsertion: true,

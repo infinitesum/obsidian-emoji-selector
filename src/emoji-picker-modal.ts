@@ -1,887 +1,208 @@
-import { Modal, App } from 'obsidian';
-import { EmojiItem, EmojiCollection } from './types';
+import { App, Modal, Platform } from 'obsidian';
+import type { EmojiManager } from './emoji-manager';
+import type { EmojiItem, EmojiSelectorSettings } from './types';
 import { VirtualEmojiRenderer } from './virtual-emoji-renderer';
-import EmojiSelectorPlugin from '../main';
+import { RandomEmojiStrip } from './random-emoji-strip';
 import { i18n } from './i18n';
 
-/**
- * Modal for selecting emojis with search functionality
- */
-export class EmojiPickerModal extends Modal {
-    private plugin: EmojiSelectorPlugin;
-    private searchInput: HTMLInputElement;
-    private emojiContainer: HTMLElement;
-    private emojiScrollContainer: HTMLElement;
-    private tabsContainer: HTMLElement;
-    private multiSelectToggle: HTMLInputElement;
-    private filteredEmojis: EmojiItem[] = [];
-    private onEmojiSelect: (emoji: EmojiItem, isMultiSelectMode: boolean) => void;
-    private selectedIndex: number = -1;
-    private activeCollection: string = '';
-    private collections: EmojiCollection[] = [];
-    private isLoading: boolean = false;
-    private isMultiSelectMode: boolean = false;
-    private virtualRenderer: VirtualEmojiRenderer | null = null;
-    private userExplicitlySelectedRecent: boolean = false;
-    private recentCountCache: number | null = null;
+interface PickerTab {
+    id: string;
+    name: string;
+    items: EmojiItem[];
+    button: HTMLButtonElement;
+}
 
-    constructor(app: App, plugin: EmojiSelectorPlugin, onEmojiSelect: (emoji: EmojiItem, isMultiSelectMode: boolean) => void) {
+export class EmojiPickerModal extends Modal {
+    private input!: HTMLInputElement;
+    private viewport!: HTMLElement;
+    private grid!: HTMLElement;
+    private tabBar!: HTMLElement;
+    private toggle!: HTMLInputElement;
+    private status!: HTMLElement;
+    private readonly tabs: PickerTab[] = [];
+    private active?: PickerTab;
+    private renderer?: VirtualEmojiRenderer;
+    private strip?: RandomEmojiStrip;
+    private searchTimer?: number;
+    private query = '';
+
+    constructor(
+        app: App,
+        private readonly manager: EmojiManager,
+        private readonly settings: EmojiSelectorSettings,
+        private readonly remember: (tab: string) => void,
+        private readonly onSelect: (emoji: EmojiItem, multi: boolean) => void,
+        private readonly onDismiss: () => void
+    ) {
         super(app);
-        this.plugin = plugin;
-        this.onEmojiSelect = onEmojiSelect;
     }
 
     onOpen(): void {
-        const startTime = performance.now();
+        this.modalEl.addClass('emoji-picker-modal');
+        this.titleEl.setText(i18n.t('openEmojiPicker'));
+        const header = this.contentEl.createDiv('emoji-header-container');
+        this.input = header.createEl('input', {
+            type: 'search', cls: 'emoji-search-input', placeholder: i18n.t('searchPlaceholder'),
+            attr: { 'aria-label': i18n.t('searchPlaceholder') }
+        });
+        const label = header.createEl('label', { cls: 'emoji-multi-select-label', text: i18n.t('multiSelect') });
+        this.toggle = label.createEl('input', { type: 'checkbox' });
+        this.tabBar = this.contentEl.createDiv('emoji-tabs');
+        this.viewport = this.contentEl.createDiv('emoji-scroll-container');
+        this.status = this.viewport.createDiv({ cls: 'emoji-status', attr: { role: 'status' } });
+        this.grid = this.viewport.createDiv({
+            cls: 'emoji-container', attr: { role: 'listbox', tabindex: '0', 'aria-label': i18n.t('openEmojiPicker') }
+        });
+        this.renderer = new VirtualEmojiRenderer(this.grid, this.viewport,
+            emoji => this.select(emoji), this.settings.customCssClasses);
 
-        const { contentEl } = this;
-        contentEl.empty();
-
-        // Add specific class to modal for CSS targeting
-        contentEl.closest('.modal')?.addClass('emoji-picker-modal');
-
-        // Show UI shell immediately (Requirement 2.1)
-        this.createUIShell();
-
-        // Set up event listeners
-        this.setupEventListeners();
-
-        // Load emojis progressively in background (Requirement 2.2)
-        this.loadEmojisProgressively();
-
-        // Auto-focus search input
-        this.focusSearchInput();
-
-        // Performance metrics calculated but not logged to avoid console clutter
+        this.input.addEventListener('input', () => {
+            this.clearSearchTimer();
+            if (this.input.value.trim().length <= 1) this.search();
+            else this.searchTimer = this.input.ownerDocument.defaultView!.setTimeout(() => this.search(), 50);
+        });
+        this.input.addEventListener('keydown', this.onKey);
+        this.grid.addEventListener('keydown', this.onKey);
+        if (!Platform.isMobile) this.input.focus();
+        this.status.setText(i18n.t('loadingEmojis'));
+        void this.load();
     }
-
-    /**
-     * Create the UI shell immediately for fast modal opening (Requirement 2.1)
-     */
-    private createUIShell(): void {
-        const { contentEl } = this;
-
-        // Create header with title and multi-select toggle
-        const headerContainer = contentEl.createDiv('emoji-header-container');
-
-        // Create multi-select toggle
-        const toggleContainer = headerContainer.createDiv('emoji-multi-select-container');
-        const toggleLabel = toggleContainer.createEl('label', {
-            cls: 'emoji-multi-select-label',
-            text: i18n.t('multiSelect')
-        });
-
-        this.multiSelectToggle = toggleLabel.createEl('input', {
-            type: 'checkbox',
-            cls: 'emoji-multi-select-toggle'
-        });
-
-        toggleLabel.createDiv('emoji-toggle-slider');
-
-        // Create search input container
-        const searchContainer = contentEl.createDiv('emoji-search-container');
-        this.searchInput = searchContainer.createEl('input', {
-            type: 'text',
-            placeholder: i18n.t('searchPlaceholder'),
-            cls: 'emoji-search-input'
-        });
-
-        // Create tabs container
-        this.tabsContainer = contentEl.createDiv('emoji-tabs');
-
-        // Create emoji scroll container for virtual scrolling
-        this.emojiScrollContainer = contentEl.createDiv('emoji-scroll-container');
-
-        // Create emoji container with initial loading state
-        this.emojiContainer = this.emojiScrollContainer.createDiv('emoji-container');
-
-        // Make container focusable for keyboard navigation
-        this.emojiContainer.setAttribute('tabindex', '0');
-
-        // Show initial loading indicator (Requirement 2.3)
-        this.showInitialLoadingState();
-    }
-
-
 
     onClose(): void {
-        // Clean up virtual renderer
-        if (this.virtualRenderer) {
-            this.virtualRenderer.destroy();
-            this.virtualRenderer = null;
-        }
-
-        const { contentEl } = this;
-        contentEl.empty();
+        this.clearSearchTimer();
+        this.renderer?.destroy();
+        this.renderer = undefined;
+        this.strip?.destroy();
+        this.contentEl.empty();
+        this.onDismiss();
     }
 
-    /**
-     * Initialize the virtual emoji renderer
-     */
-    private initializeVirtualRenderer(): void {
-        if (this.virtualRenderer) {
-            this.virtualRenderer.destroy();
-        }
-
-        this.virtualRenderer = new VirtualEmojiRenderer(
-            this.emojiContainer,
-            this.emojiScrollContainer,
-            async (emoji: EmojiItem) => await this.handleEmojiClick(emoji),
-            this.plugin.settings.customCssClasses
-        );
-    }
-
-    /**
-     * Set up event listeners for the modal with optimized event delegation
-     */
-    private setupEventListeners(): void {
-        // Optimized search input handling with improved debouncing
-        this.setupOptimizedSearchHandling();
-
-        // Enhanced keyboard navigation
-        this.setupEnhancedKeyboardNavigation();
-
-        // Multi-select toggle event listener
-        this.multiSelectToggle.addEventListener('change', (event) => {
-            const target = event.target as HTMLInputElement;
-            this.isMultiSelectMode = target.checked;
-            this.updateMultiSelectUI();
-        });
-
-        // Initialize virtual renderer after container is created
-        this.initializeVirtualRenderer();
-
-        // Event delegation for tab clicks 
-        this.tabsContainer.addEventListener('click', async (event) => {
-            const tabElement = (event.target as HTMLElement).closest('.emoji-tab');
-            if (tabElement) {
-                const collectionName = tabElement.getAttribute('data-collection');
-                if (collectionName) {
-                    await this.switchToCollection(collectionName);
-                }
-            }
-        });
-    }
-
-    /**
-     * Set up optimized search input handling with mobile-friendly debouncing
-     */
-    private setupOptimizedSearchHandling(): void {
-        let searchTimeout: number;
-        let lastSearchValue: string = '';
-
-        // Unified search handler
-        const performSearch = async (value: string) => {
-            if (value === lastSearchValue) return;
-            lastSearchValue = value;
-            await this.handleSearchInput(value);
-        };
-
-        // Single input event handler with smart debouncing
-        this.searchInput.addEventListener('input', async () => {
-            const value = this.searchInput.value;
-            window.clearTimeout(searchTimeout);
-
-            // Immediate response for empty/single character (better mobile UX)
-            if (value.length <= 1) {
-                await performSearch(value);
-            } else {
-                // Short debounce for multi-character searches
-                searchTimeout = window.setTimeout(() => performSearch(value), 50);
-            }
-        });
-    }
-
-    /**
-     * Set up enhanced keyboard navigation with better performance
-     */
-    private setupEnhancedKeyboardNavigation(): void {
-        let navigationTimeout: number;
-
-        // Throttled navigation to prevent excessive updates
-        const throttledNavigation = (handler: () => void) => {
-            window.clearTimeout(navigationTimeout);
-            navigationTimeout = window.setTimeout(handler, 16); // ~60fps
-        };
-
-        this.searchInput.addEventListener('keydown', (event) => {
-            switch (event.key) {
-                case 'Escape':
-                    this.close();
-                    break;
-                case 'ArrowDown':
-                    event.preventDefault();
-                    throttledNavigation(() => this.navigateDown());
-                    break;
-                case 'ArrowUp':
-                    event.preventDefault();
-                    throttledNavigation(() => this.navigateUp());
-                    break;
-                case 'ArrowRight':
-                case 'ArrowLeft':
-                    // Allow horizontal navigation within search input
-                    // Only handle if at start/end of input
-                    if (event.key === 'ArrowRight' && this.searchInput.selectionStart === this.searchInput.value.length) {
-                        event.preventDefault();
-                        this.focusEmojiContainer();
-                    } else if (event.key === 'ArrowLeft' && this.searchInput.selectionStart === 0) {
-                        event.preventDefault();
-                        this.focusEmojiContainer();
-                    }
-                    break;
-                case 'Enter':
-                    event.preventDefault();
-                    this.selectCurrentEmoji();
-                    break;
-                case 'Tab':
-                    // Handle tab navigation between collections
-                    if (event.shiftKey) {
-                        event.preventDefault();
-                        this.navigateToPreviousTab();
-                    } else {
-                        event.preventDefault();
-                        this.navigateToNextTab();
-                    }
-                    break;
-                case 'm':
-                case 'M':
-                    // Toggle multi-select mode with Ctrl/Cmd + M
-                    if (event.ctrlKey || event.metaKey) {
-                        event.preventDefault();
-                        this.toggleMultiSelectMode();
-                    }
-                    break;
-            }
-        });
-    }
-
-    /**
-     * Focus the emoji container for keyboard navigation
-     */
-    private focusEmojiContainer(): void {
-        if (this.emojiContainer) {
-            this.emojiContainer.focus();
-            // Select first emoji if none selected
-            if (this.selectedIndex === -1 && this.filteredEmojis.length > 0) {
-                this.selectedIndex = 0;
-                this.updateSelection();
-            }
-        }
-    }
-
-    /**
-     * Navigate to adjacent tab 
-     */
-    private navigateToAdjacentTab(direction: 1 | -1): void {
-        const tabs = Array.from(this.tabsContainer.querySelectorAll('.emoji-tab'));
-        const currentIndex = tabs.findIndex(tab => tab.classList.contains('active'));
-        
-        if (currentIndex === -1) return;
-
-        const nextIndex = direction === 1 
-            ? (currentIndex + 1) % tabs.length
-            : (currentIndex === 0 ? tabs.length - 1 : currentIndex - 1);
-        
-        (tabs[nextIndex] as HTMLElement)?.click();
-    }
-
-    /**
-     * Navigate to the next tab
-     */
-    private navigateToNextTab(): void {
-        this.navigateToAdjacentTab(1);
-    }
-
-    /**
-     * Navigate to the previous tab
-     */
-    private navigateToPreviousTab(): void {
-        this.navigateToAdjacentTab(-1);
-    }
-
-    /**
-     * Load emojis progressively without blocking UI (Requirement 2.2)
-     */
-    private async loadEmojisProgressively(): Promise<void> {
-        if (this.isLoading) return;
-        this.isLoading = true;
-
+    private async load(): Promise<void> {
         try {
-            // 检查是否需要加载数据
-            const hasCachedData = this.plugin.emojiManager.getTotalEmojiCount() > 0;
-
-            if (!hasCachedData) {
-                // Load fresh data if no cache
-                this.showProgressiveLoadingState();
-                await this.plugin.emojiManager.loadEmojiCollections();
-            }
-
-            // Get collections (either from cache or just loaded)
-            this.collections = this.plugin.emojiManager.getAllCollections();
-
-            if (this.collections.length === 0) {
-                this.showNoConfigMessage();
+            if (!this.manager.getTotalEmojiCount()) await this.manager.loadEmojiCollections();
+            if (!this.renderer) return;
+            const all = this.manager.getAllEmojis();
+            if (!all.length) {
+                this.status.setText([i18n.t('noEmojiCollections'), i18n.t('addOwoJsonUrls')].join(' '));
                 return;
             }
+            const recent = await this.manager.getRecentEmojis();
+            if (!this.renderer) return;
 
-            // Cache recent count once at the beginning
-            this.recentCountCache = this.plugin.settings.enableRecentEmojis
-                ? await this.plugin.emojiManager.getRecentEmojisCount()
-                : 0;
-
-            // Unified UI update flow
-            await this.updateUI();
-
+            if (this.settings.enableRandomEmojis) {
+                this.strip = new RandomEmojiStrip(this.tabBar, all, this.settings.customCssClasses,
+                    emoji => this.select(emoji));
+            }
+            const recentTab = recent.length ? this.addTab('recent', i18n.t('recent'), recent) : undefined;
+            const packs = this.manager.getAllCollections().map(pack =>
+                this.addTab('pack:' + pack.name, pack.name, pack.items));
+            const allTab = this.addTab('all', i18n.t('all'), all);
+            const saved = this.settings.lastSelectedCollection;
+            // Older settings stored lowercase pack names without a prefix.
+            const remembered = this.settings.rememberLastCollection
+                ? this.tabs.find(tab => tab.id === saved) ??
+                    packs.find(tab => tab.name.toLowerCase() === saved.toLowerCase())
+                : undefined;
+            const preferred = this.settings.preferRecentOverRemembered ? recentTab : undefined;
+            this.activate(preferred ?? remembered ?? recentTab ?? packs[0] ?? allTab, false);
         } catch (error) {
-            console.error('Failed to load emojis:', error);
-            this.showErrorMessage(error.message);
-        } finally {
-            this.isLoading = false;
+            console.error('Failed to load emojis', error);
+            if (this.renderer) this.status.setText(i18n.t('failedToLoadCollections'));
         }
     }
 
-    /**
-     * Unified UI update flow - eliminates duplicate code
-     */
-    private async updateUI(): Promise<void> {
-        await this.setInitialActiveCollection();
-        await this.renderTabs();
-        await this.showCollectionEmojis(this.activeCollection);
+    private addTab(id: string, name: string, items: EmojiItem[]): PickerTab {
+        const button = this.tabBar.createEl('button', {
+            cls: 'emoji-tab', attr: { type: 'button', 'aria-pressed': 'false' }
+        });
+        button.createSpan({ text: name });
+        button.createSpan({ cls: 'emoji-tab-count', text: String(items.length) });
+        const tab = { id, name, items, button };
+        this.tabs.push(tab);
+        button.addEventListener('click', () => this.activate(tab));
+        return tab;
     }
 
-    /**
-     * Show initial loading state immediately when modal opens (Requirement 2.3)
-     */
-    private showInitialLoadingState(): void {
-        if (this.virtualRenderer) {
-            this.virtualRenderer.setEmojis([]);
+    private activate(tab: PickerTab, clicked = true): void {
+        this.clearSearchTimer();
+        if (clicked) {
+            this.input.value = '';
+            // Keep ordinary pack names readable by older plugin versions.
+            const reserved = /^(?:all$|recent$|pack:)/i.test(tab.name);
+            this.remember(tab.id.startsWith('pack:') && !reserved ? tab.name : tab.id);
         }
-        this.emojiContainer.empty();
-        this.tabsContainer.empty();
-        const loadingDiv = this.emojiContainer.createDiv('emoji-loading');
-        loadingDiv.textContent = i18n.t('loadingEmojis');
+        this.active?.button.setAttribute('aria-pressed', 'false');
+        this.active = tab;
+        tab.button.setAttribute('aria-pressed', 'true');
+        tab.button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        this.search(true);
+        if (clicked && !Platform.isMobile) this.input.focus({ preventScroll: true });
     }
 
-    /**
-     * Show progressive loading state with better UX (Requirement 2.3)
-     */
-    private showProgressiveLoadingState(): void {
-        if (this.virtualRenderer) {
-            this.virtualRenderer.setEmojis([]);
-        }
-        this.emojiContainer.empty();
-        this.tabsContainer.empty();
-        const loadingDiv = this.emojiContainer.createDiv('emoji-loading');
-        loadingDiv.textContent = i18n.t('fetchingEmojiCollections');
+    private clearSearchTimer(): void {
+        this.input.ownerDocument.defaultView?.clearTimeout(this.searchTimer);
+        this.searchTimer = undefined;
     }
 
-    /**
-     * Show indicator that cached data is being used (Requirement 2.3)
-     */
-    private showCachedDataIndicator(): void {
-        // Add a subtle indicator that cached data is being used
-        const existingIndicator = this.emojiContainer.querySelector('.emoji-cached-indicator');
-        if (existingIndicator) {
-            existingIndicator.remove();
+    private search(force = false): void {
+        if (!this.active || !this.renderer) return;
+        const query = this.input.value.trim();
+        if (!force && query === this.query) return;
+        this.query = query;
+        const items = query ? this.manager.advancedSearchWithCollections(query) : this.active.items;
+        this.status.setText(items.length ? '' : i18n.t('noEmojisFound'));
+        this.renderer.setEmojis(items);
+    }
+
+    private readonly onKey = (event: KeyboardEvent): void => {
+        if (event.isComposing || !this.renderer) return;
+        const grid = event.currentTarget === this.grid;
+        if (this.searchTimer !== undefined && ['Enter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
+            this.clearSearchTimer();
+            this.search();
         }
-
-        const indicator = this.emojiContainer.createDiv('emoji-cached-indicator');
-        indicator.textContent = i18n.t('usingCachedData');
-
-        // Auto-remove after 2 seconds
-        window.setTimeout(() => {
-            if (indicator.parentNode) {
-                indicator.remove();
+        switch (event.key) {
+            case 'Tab': {
+                if (!this.active) return;
+                const index = this.tabs.indexOf(this.active) + (event.shiftKey ? -1 : 1);
+                this.activate(this.tabs[(index + this.tabs.length) % this.tabs.length]);
+                break;
             }
-        }, 2000);
-    }
-
-    /**
-     * Clear all loading indicators (Requirement 2.3)
-     */
-    private clearLoadingIndicators(): void {
-        const cachedIndicator = this.emojiContainer.querySelector('.emoji-cached-indicator');
-        if (cachedIndicator) {
-            cachedIndicator.remove();
-        }
-
-        const loadingElements = this.emojiContainer.querySelectorAll('.emoji-loading');
-        loadingElements.forEach(element => element.remove());
-    }
-
-    /**
-     * Show no configuration message
-     */
-    private showNoConfigMessage(): void {
-        if (this.virtualRenderer) {
-            this.virtualRenderer.setEmojis([]);
-        }
-        this.emojiContainer.empty();
-        const noConfigDiv = this.emojiContainer.createDiv('emoji-no-config');
-        noConfigDiv.createEl('p', { text: i18n.t('noEmojiCollections') });
-        noConfigDiv.createEl('p', { text: i18n.t('addOwoJsonUrls') });
-    }
-
-    /**
-     * Show error message
-     */
-    private showErrorMessage(errorMessage: string): void {
-        if (this.virtualRenderer) {
-            this.virtualRenderer.setEmojis([]);
-        }
-        this.emojiContainer.empty();
-        const errorDiv = this.emojiContainer.createDiv('emoji-error');
-        errorDiv.createEl('p', { text: i18n.t('failedToLoadCollections') });
-        errorDiv.createEl('p', { text: i18n.t('error') + errorMessage });
-        errorDiv.createEl('p', { text: i18n.t('checkOwoJsonUrls') });
-    }
-
-    /**
-     * Set initial active collection with intelligent priority handling
-     * Priority: Recent (if enabled and has items) -> Remembered -> Default
-     * Now uses cached recentCount to avoid repeated async calls
-     */
-    private async setInitialActiveCollection(): Promise<void> {
-         // Use cached recent count, refetch if invalidated
-        if (this.recentCountCache === null && this.plugin.settings.enableRecentEmojis) {
-            this.recentCountCache = await this.plugin.emojiManager.getRecentEmojisCount();
-        }
-        const recentCount = this.recentCountCache ?? 0;
-
-        // Strategy 1: Check if we should prefer recent emojis
-        if (this.plugin.settings.enableRecentEmojis && this.plugin.settings.preferRecentOverRemembered) {
-            if (recentCount > 0) {
-                this.activeCollection = 'recent';
+            case 'ArrowUp':
+            case 'ArrowDown':
+                if (event.altKey && event.key === 'ArrowUp' && this.strip) this.strip.focus();
+                else this.renderer.navigate(event.key === 'ArrowUp' ? -1 : 1, grid);
+                break;
+            case 'ArrowLeft':
+            case 'ArrowRight': {
+                const left = event.key === 'ArrowLeft';
+                if (grid) this.renderer.navigate(left ? -1 : 1);
+                else if (this.input.selectionStart === this.input.selectionEnd &&
+                    this.input.selectionStart === (left ? 0 : this.input.value.length)) this.renderer.focus();
+                else return;
+                break;
+            }
+            case ' ':
+                if (!grid) return;
+                this.renderer.insertSelection();
+                break;
+            case 'Enter':
+                this.renderer.insertSelection();
+                break;
+            case 'm':
+            case 'M':
+                if (!event.ctrlKey && !event.metaKey) return;
+                this.toggle.checked = !this.toggle.checked;
+                break;
+            default:
                 return;
-            }
         }
+        event.preventDefault();
+    };
 
-        // Strategy 2: Use remembered collection if enabled
-        if (this.plugin.settings.rememberLastCollection) {
-            const lastSelected = this.plugin.settings.lastSelectedCollection;
-
-            // Check if last selected collection still exists
-            if (lastSelected === 'all' ||
-                lastSelected === 'recent' ||
-                this.collections.some(c => c.name === lastSelected)) {
-
-                // If it's recent but recent is disabled or empty, fallback
-                if (lastSelected === 'recent') {
-                    if (this.plugin.settings.enableRecentEmojis && recentCount > 0) {
-                        this.activeCollection = 'recent';
-                        return;
-                    }
-                    // Recent is disabled or empty, fallback to default strategy
-                } else {
-                    this.activeCollection = lastSelected;
-                    return;
-                }
-            }
-        }
-
-        // Strategy 3: Check if recent should be default (when not preferring over remembered)
-        if (this.plugin.settings.enableRecentEmojis && !this.plugin.settings.preferRecentOverRemembered) {
-            if (recentCount > 0) {
-                this.activeCollection = 'recent';
-                return;
-            }
-        }
-
-        // Strategy 4: Fallback to first collection or 'all'
-        this.activeCollection = this.collections.length > 0 ? this.collections[0].name : 'all';
+    private select(emoji: EmojiItem): void {
+        this.onSelect(emoji, this.toggle.checked);
+        void this.manager.addToRecent(emoji).catch(error => console.warn('Failed to save recent emoji', error));
+        if (!this.toggle.checked) this.close();
     }
-
-    /**
-     * Handle search input changes with advanced search support
-     */
-    private async handleSearchInput(query: string): Promise<void> {
-        const trimmedQuery = query.trim();
-
-        // Show collection emojis or search results
-        const newEmojis = trimmedQuery === ''
-            ? await this.getEmojisForCollection(this.activeCollection)
-            : this.plugin.emojiManager.advancedSearchWithCollections(trimmedQuery);
-
-        // Only update if results changed
-        if (!this.areEmojiArraysEqual(this.filteredEmojis, newEmojis)) {
-            this.filteredEmojis = newEmojis;
-            this.selectedIndex = -1;
-            this.renderEmojis();
-        }
-    }
-
-    /**
-     * Navigate down in emoji list with optimized performance
-     */
-    private navigateDown(): void {
-        if (this.filteredEmojis.length === 0) return;
-
-        const newIndex = (this.selectedIndex + 1) % this.filteredEmojis.length;
-        this.setSelectedIndex(newIndex);
-    }
-
-    /**
-     * Navigate up in emoji list with optimized performance
-     */
-    private navigateUp(): void {
-        if (this.filteredEmojis.length === 0) return;
-
-        const newIndex = this.selectedIndex <= 0
-            ? this.filteredEmojis.length - 1
-            : this.selectedIndex - 1;
-        this.setSelectedIndex(newIndex);
-    }
-
-    /**
-     * Set selected index with optimized updates
-     */
-    private setSelectedIndex(newIndex: number): void {
-        if (newIndex === this.selectedIndex) return; // Avoid unnecessary updates
-
-        this.selectedIndex = newIndex;
-        this.updateSelection();
-    }
-
-    /**
-     * Select the currently highlighted emoji
-     */
-    private selectCurrentEmoji(): void {
-        if (this.selectedIndex >= 0 && this.selectedIndex < this.filteredEmojis.length) {
-            const selectedEmoji = this.filteredEmojis[this.selectedIndex];
-            this.handleEmojiClick(selectedEmoji);
-        }
-    }
-
-    /**
-     * Update visual selection highlighting with optimized virtual scrolling support
-     */
-    private updateSelection(): void {
-        if (!this.virtualRenderer) return;
-
-        // Use virtual renderer's optimized selection method
-        if (this.selectedIndex >= 0 && this.selectedIndex < this.filteredEmojis.length) {
-            this.virtualRenderer.selectEmojiByIndex(this.selectedIndex);
-        } else {
-            // Clear selection if index is invalid
-            const selectedElements = this.emojiContainer.querySelectorAll('.emoji-selected');
-            selectedElements.forEach(element => element.classList.remove('emoji-selected'));
-        }
-    }
-
-    /**
-     * Render collection tabs (now uses cached recentCount)
-     */
-    private async renderTabs(): Promise<void> {
-        this.tabsContainer.empty();
-
-        // Use cached recent count, refetch if invalidated
-        if (this.recentCountCache === null && this.plugin.settings.enableRecentEmojis) {
-            this.recentCountCache = await this.plugin.emojiManager.getRecentEmojisCount();
-        }
-        const recentCount = this.recentCountCache ?? 0;
-
-        // Handle case where recent was selected but now has no items
-        if (this.activeCollection === 'recent' && (!this.plugin.settings.enableRecentEmojis || recentCount === 0)) {
-            // Fallback to a sensible default
-            if (this.plugin.settings.rememberLastCollection) {
-                // Try to use the previously remembered non-recent collection
-                const lastSelected = this.plugin.settings.lastSelectedCollection;
-                if (lastSelected !== 'recent' && (lastSelected === 'all' || this.collections.some(c => c.name === lastSelected))) {
-                    this.activeCollection = lastSelected;
-                } else {
-                    this.activeCollection = this.collections.length > 0 ? this.collections[0].name : 'all';
-                }
-            } else {
-                this.activeCollection = this.collections.length > 0 ? this.collections[0].name : 'all';
-            }
-        }
-
-        // Create tab data array for efficient rendering
-        const tabData = [];
-
-        // Add Recent tab first if enabled and has items
-        if (this.plugin.settings.enableRecentEmojis && recentCount > 0) {
-            tabData.push({
-                name: 'Recent',
-                count: recentCount,
-                isActive: this.activeCollection === 'recent'
-            });
-        }
-
-        // Add collection tabs
-        tabData.push(...this.collections.map(collection => ({
-            name: collection.name,
-            count: collection.items.length,
-            isActive: this.activeCollection === collection.name
-        })));
-
-        // Add All tab
-        tabData.push({
-            name: 'All',
-            count: this.plugin.emojiManager.getTotalEmojiCount(),
-            isActive: this.activeCollection === 'all'
-        });
-
-        // Render all tabs efficiently
-        tabData.forEach(({ name, count, isActive }) => {
-            // Translate special tab names
-            let displayName = name;
-            if (name === 'All') {
-                displayName = i18n.t('all');
-            } else if (name === 'Recent') {
-                displayName = i18n.t('recent');
-            }
-
-            const rawName = name;
-            this.createTab(displayName, count, isActive, rawName);
-        });
-    }
-
-    /**
-     * Create a single tab element
-     */
-    private createTab(name: string, count: number, isActive: boolean, rawName: string): void {
-        const tab = this.tabsContainer.createDiv('emoji-tab');
-        tab.textContent = name;
-        // Store normalized collection name for efficient lookup
-        tab.setAttribute('data-collection', rawName.toLowerCase());
-
-        const countSpan = tab.createSpan('emoji-tab-count');
-        countSpan.textContent = '(' + count + ')';
-
-        if (isActive) {
-            tab.addClass('active');
-        }
-
-        // No individual click handlers - using event delegation for better performance
-    }
-
-    /**
-     * Switch to a specific collection (optimized with non-blocking save)
-     */
-    private async switchToCollection(collectionName: string, userInitiated: boolean = true): Promise<void> {
-        if (this.activeCollection === collectionName) return;
-
-        this.activeCollection = collectionName;
-
-        // Track if user explicitly selected recent
-        if (collectionName === 'recent' && userInitiated) {
-            this.userExplicitlySelectedRecent = true;
-        }
-
-        // Fire-and-forget save to avoid blocking UI
-        this.rememberCollectionSelection(collectionName).catch(error => {
-            console.warn('Failed to remember collection selection:', error);
-        });
-
-        // Update UI immediately without waiting for save
-        this.updateTabActiveState(collectionName);
-        this.searchInput.value = '';
-
-        // Show emojis for this collection
-        await this.showCollectionEmojis(collectionName);
-    }
-
-    /**
-     * Remember the collection selection in settings with intelligent handling
-     */
-    private async rememberCollectionSelection(collectionName: string): Promise<void> {
-        // Only remember if the setting is enabled
-        if (!this.plugin.settings.rememberLastCollection) {
-            return;
-        }
-
-        // Don't update if it's the same as current
-        if (this.plugin.settings.lastSelectedCollection === collectionName) {
-            return;
-        }
-
-        // Special handling for recent collection
-        if (collectionName === 'recent') {
-            // Only remember recent if user explicitly selected it
-            if (this.userExplicitlySelectedRecent) {
-                this.plugin.settings.lastSelectedCollection = collectionName;
-                await this.plugin.saveSettings();
-            }
-        } else {
-            // For non-recent collections, always remember
-            this.plugin.settings.lastSelectedCollection = collectionName;
-            await this.plugin.saveSettings();
-        }
-    }
-
-    /**
-     * Update tab active state efficiently
-     */
-    private updateTabActiveState(activeCollectionName: string): void {
-        // Remove active class from current active tab
-        const activeTab = this.tabsContainer.querySelector('.emoji-tab.active');
-        if (activeTab) {
-            activeTab.removeClass('active');
-        }
-
-        // Directly target and activate the new tab
-        const normalizedActive = activeCollectionName.toLowerCase();
-        const targetTab = this.tabsContainer.querySelector(`[data-collection="${normalizedActive}"]`);
-        if (targetTab) {
-            targetTab.addClass('active');
-        }
-    }
-
-    /**
-     * Show emojis for a specific collection
-     */
-    private async showCollectionEmojis(collectionName: string): Promise<void> {
-        // Get emojis for the collection
-        const newEmojis = await this.getEmojisForCollection(collectionName);
-
-        // Only update if emojis actually changed
-        if (!this.areEmojiArraysEqual(this.filteredEmojis, newEmojis)) {
-            this.filteredEmojis = newEmojis;
-            this.selectedIndex = -1;
-            this.renderEmojis();
-        }
-    }
-
-    /**
-     * Get emojis for a specific collection
-     */
-    private async getEmojisForCollection(collectionName: string): Promise<EmojiItem[]> {
-        
-        if (collectionName === 'all') {
-            return this.plugin.emojiManager.getAllEmojis();
-        }
-
-        if (collectionName === 'recent') {
-            return await this.plugin.emojiManager.getRecentEmojis();
-        }
-
-        // For regular collections, find by exact name match (case-sensitive)
-        const collection = this.collections.find(c => c.name.toLowerCase() === collectionName);
-        return collection ? collection.items : [];
-    }
-
-    /**
-     * Check if two emoji arrays are equal (shallow comparison for efficiency)
-     */
-
-    private areEmojiArraysEqual(arr1: EmojiItem[], arr2: EmojiItem[]): boolean {
-        if (arr1.length !== arr2.length) return false;
-        if (arr1 === arr2) return true;
-        return arr1.every((emoji, index) => emoji.key === arr2[index]?.key);
-    }
-
-    /**
-     * Render emojis using virtual scrolling for better performance
-     */
-    private renderEmojis(): void {
-        // Clear loading indicators first
-        this.clearLoadingIndicators();
-
-        if (!this.virtualRenderer) {
-            console.warn('Virtual renderer not initialized');
-            return;
-        }
-
-        if (this.filteredEmojis.length === 0) {
-            // Clear virtual renderer and show no results message
-            this.virtualRenderer.setEmojis([]);
-
-            // Remove any existing no-results message first
-            const existingNoResults = this.emojiContainer.querySelector('.emoji-no-results');
-            if (existingNoResults) {
-                existingNoResults.remove();
-            }
-
-            const noResults = this.emojiContainer.createDiv('emoji-no-results');
-            noResults.textContent = i18n.t('noEmojisFound');
-            return;
-        }
-
-        // Remove any existing no-results message when we have results
-        const existingNoResults = this.emojiContainer.querySelector('.emoji-no-results');
-        if (existingNoResults) {
-            existingNoResults.remove();
-        }
-
-        // Use virtual renderer for efficient emoji display
-        this.virtualRenderer.setEmojis(this.filteredEmojis);
-    }
-
-    /**
-     * Handle emoji click events
-     * Implements requirement 1.2: insert emoji at current cursor position
-     */
-    private async handleEmojiClick(emoji: EmojiItem): Promise<void> {
-        // Add to recent emojis (fire and forget)
-        (async () => {
-            try {
-                await this.plugin.emojiManager.addToRecent(emoji);
-                // Invalidate cache after adding to recent
-                this.recentCountCache = null;
-            } catch (error) {
-                console.warn('Failed to add emoji to recent list:', error);
-            }
-        })();
-
-        // Call the callback to insert the emoji, passing multi-select mode
-        this.onEmojiSelect(emoji, this.isMultiSelectMode);
-
-        // Only close the modal if not in multi-select mode
-        if (!this.isMultiSelectMode) {
-            this.close();
-        }
-    }
-
-    /**
-     * Focus the search input (disabled on mobile to prevent virtual keyboard)
-     */
-    private focusSearchInput(): void {
-        // Don't auto-focus on mobile devices to prevent virtual keyboard from appearing
-        if (this.isMobileDevice()) {
-            return;
-        }
-
-        // Use setTimeout to ensure the modal is fully rendered
-        window.setTimeout(() => {
-            this.searchInput.focus();
-        }, 100);
-    }
-
-    /**
-     * Detect if the current device is mobile
-     */
-    private isMobileDevice(): boolean {
-        // Check for touch capability and screen size
-        const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
-        const isSmallScreen = window.innerWidth <= 768 || window.innerHeight <= 768;
-
-        // Check user agent for mobile indicators
-        const userAgent = navigator.userAgent.toLowerCase();
-        const mobileKeywords = ['mobile', 'android', 'iphone', 'ipad', 'ipod', 'blackberry', 'windows phone'];
-        const isMobileUserAgent = mobileKeywords.some(keyword => userAgent.includes(keyword));
-
-        // Consider it mobile if it has touch AND (small screen OR mobile user agent)
-        return isTouchDevice && (isSmallScreen || isMobileUserAgent);
-    }
-
-    /**
-     * Update UI based on multi-select mode
-     */
-    private updateMultiSelectUI(): void {
-        const modal = this.contentEl.closest('.modal');
-        modal?.toggleClass('emoji-multi-select-active', this.isMultiSelectMode);
-    }
-
-    /**
-     * Toggle multi-select mode
-     */
-    private toggleMultiSelectMode(): void {
-        this.isMultiSelectMode = !this.isMultiSelectMode;
-        this.multiSelectToggle.checked = this.isMultiSelectMode;
-        this.updateMultiSelectUI();
-    }
-
-
-
 }

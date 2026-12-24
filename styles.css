@@ -1,173 +1,191 @@
-/* Essential Emoji Picker Modal Styles */
+/* Picker layout stays independent of pack size, including an empty search. */
+.modal.emoji-picker-modal {
+  width: min(650px, 94vw);
+}
+
 .emoji-picker-modal .modal-content {
-  max-width: 600px;
-  max-height: 70vh;
   display: flex;
   flex-direction: column;
+  gap: var(--size-4-3, 12px);
+  height: min(520px, 68vh);
+  min-height: 0;
   overflow: hidden;
 }
 
-.emoji-header-container {
+.emoji-picker-modal .emoji-header-container,
+.emoji-picker-modal .emoji-multi-select-label,
+.emoji-picker-modal .emoji-tabs,
+.emoji-picker-modal button.emoji-tab {
   display: flex;
-  justify-content: space-between;
+  flex: none;
   align-items: center;
-  margin-bottom: 1rem;
-  border-bottom: 1px solid var(--background-modifier-border);
-  padding-bottom: 0.5rem;
+  gap: var(--size-4-2, 8px);
 }
 
-.emoji-search-container {
-  margin-bottom: 1rem;
+.emoji-picker-modal input.emoji-search-input {
+  flex: 1;
+  margin: 2px;
+  min-width: 0;
+  height: var(--input-height);
 }
 
-.emoji-search-input {
-  width: 100%;
-  padding: 0.75rem;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--radius-s);
-  background: var(--background-primary);
-  color: var(--text-normal);
-}
-
-.emoji-search-input:focus {
-  outline: none;
-  border-color: var(--interactive-accent);
-}
-
-.emoji-tabs {
-  display: flex;
-  gap: 0.5rem;
-  margin-bottom: 0.5rem;
-  overflow-x: auto;
-  min-height: 2.5rem;
-}
-
-.emoji-tabs::-webkit-scrollbar {
-  height: 8px; /* 调整此数值来改变滚动条的粗细 */
-}
-
-.emoji-tab {
-  padding: 0.1rem 0.5rem;
-  border-radius: var(--radius-s);
+.emoji-picker-modal .emoji-multi-select-label {
   cursor: pointer;
-  background: var(--background-secondary);
-  border: 1px solid var(--background-modifier-border);
-  white-space: nowrap;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  height: 1.7rem;
   font-size: var(--font-ui-small);
   color: var(--text-muted);
 }
 
-.emoji-tab:hover {
+.emoji-picker-modal .emoji-tabs {
+  overflow-x: auto;
+  padding: 2px 0 6px;
+  scrollbar-width: thin;
+}
+
+.emoji-picker-modal button.emoji-tab {
+  padding: 0 10px;
+  border-radius: var(--radius-m);
+  box-shadow: none;
+  white-space: nowrap;
+  background: var(--background-secondary);
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+}
+
+/* The strip scrolls independently and keeps both actions in reach. */
+.emoji-picker-modal .emoji-random-strip {
+  display: flex;
+  flex: none;
+  direction: ltr;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+}
+
+.emoji-picker-modal .emoji-random-viewport {
+  min-width: 0;
+  flex: 1;
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
+  overflow-anchor: none;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
+  mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.emoji-random-viewport::-webkit-scrollbar {
+  display: none;
+}
+
+.emoji-picker-modal .emoji-random-track {
+  position: relative;
+  height: var(--emoji-strip-step);
+}
+
+.emoji-picker-modal .emoji-random-strip button {
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+
+.emoji-picker-modal .emoji-random-track .emoji-item {
+  width: var(--emoji-strip-step);
+  height: var(--emoji-strip-step);
+}
+
+.emoji-picker-modal .emoji-random-strip button:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: -2px;
+}
+
+.emoji-picker-modal button.emoji-strip-action {
+  flex: none;
+  width: 32px;
+  height: 40px;
+  color: var(--text-muted);
+  --icon-size: 17px;
+}
+
+.emoji-picker-modal .emoji-strip-action:first-child {
+  color: var(--text-accent);
+}
+
+.emoji-picker-modal .emoji-random-strip button:hover {
   background: var(--background-modifier-hover);
 }
 
-.emoji-tab.active {
+.emoji-picker-modal .emoji-tab-count {
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
+.emoji-picker-modal .emoji-scroll-container {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.emoji-picker-modal .emoji-container {
+  position: relative;
+  outline: none;
+}
+
+.emoji-picker-modal .emoji-scroll-container:focus-within {
+  box-shadow: inset 0 0 0 1px var(--interactive-accent);
+}
+
+.emoji-picker-modal .emoji-item {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: var(--radius-m);
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.emoji-picker-modal .emoji-item:hover,
+.emoji-picker-modal button.emoji-tab:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.emoji-picker-modal .emoji-item.emoji-selected,
+.emoji-picker-modal button.emoji-tab[aria-pressed="true"] {
   background: var(--interactive-accent);
   color: var(--text-on-accent);
 }
 
-.emoji-scroll-container {
-  flex: 1;
-  overflow-y: auto;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--radius-s);
-  background: var(--background-primary);
+.emoji-picker-modal .emoji-item .emoji-image {
+  max-width: 90%;
+  max-height: 90%;
 }
 
-.emoji-container {
-  padding: 0.5rem;
+.emoji-picker-modal .emoji-status:not(:empty) {
+  position: absolute;
+  inset: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
-  gap: 2px;
-  /* position: relative; */
-  background: transparent;
-  outline: none;
-}
-
-.emoji-container:focus {
-  outline: 2px solid var(--interactive-accent);
-  outline-offset: 2px;
-}
-
-.emoji-item,
-.emoji-virtual-item {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  /* padding: 0.5rem; */
-  border-radius: var(--radius-s);
-  cursor: pointer;
-  margin: 0;
-  aspect-ratio: 1;
-  min-height: 40px;
-  min-width: 40px;
-  border: 1px solid transparent;
-  transition: all 0.15s ease;
-}
-
-.emoji-item:hover,
-.emoji-virtual-item:hover,
-.emoji-item.emoji-clickable:hover {
-  background-color: var(--background-modifier-hover);
-  border-color: var(--background-modifier-border-hover);
-}
-
-.emoji-item.emoji-selected,
-.emoji-virtual-item.emoji-selected {
-  background-color: var(--interactive-accent);
-  color: var(--text-on-accent);
-  border-color: var(--interactive-accent);
-}
-
-.emoji-item.emoji-clickable:active,
-.emoji-virtual-item.emoji-clickable:active {
-  background-color: var(--background-modifier-active-hover);
-  transform: scale(0.95);
-}
-
-.emoji-icon {
-  font-size: 1.2em;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 100%;
-}
-
-.emoji-icon img {
-  object-fit: contain;
-  max-width: 100%;
-  max-height: 100%;
-}
-
-.emoji-no-results,
-.emoji-loading {
+  place-content: center;
+  padding: 1rem;
   text-align: center;
   color: var(--text-muted);
-  padding: 2rem;
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
 }
 
-/* Virtual scrolling support */
-.emoji-virtual-container {
-  position: relative;
-  overflow: hidden;
-}
-
-.emoji-virtual-scroll {
-  overflow-y: auto;
-  overflow-x: hidden;
-}
-
-.emoji-virtual-item {
-  position: absolute;
+@media (prefers-reduced-motion: reduce) {
+  .emoji-picker-modal .emoji-item {
+    transition: none;
+  }
 }
 
 /* Essential Emoji Display Styles */
@@ -192,7 +210,7 @@
   outline: none;
   max-width: none;
   width: auto;
-  height: 1.2em; /* Default size, can be overridden */
+  height: var(--emoji-selector-size, 1.2em);
   pointer-events: none;
   -webkit-user-drag: none;
   -khtml-user-drag: none;
@@ -205,7 +223,7 @@
   font-style: normal;
   font-weight: normal;
   text-decoration: none;
-  font-size: 1.2em; /* Default size, can be overridden */
+  font-size: var(--emoji-selector-size, 1.2em);
   font-family: var(--font-text), "Apple Color Emoji", "Segoe UI Emoji",
     "Noto Color Emoji", sans-serif;
 }
@@ -228,110 +246,47 @@
   vertical-align: middle;
 }
 
-/* Fallback for broken images */
-.emoji-image[alt]:after {
-  content: attr(alt);
-  font-size: 0.8em;
-  color: var(--text-muted);
-  background: var(--background-secondary);
-  padding: 0.1em 0.3em;
-  border-radius: var(--radius-xs);
-  border: 1px solid var(--background-modifier-border);
-  display: inline-block;
-  vertical-align: middle;
-}
-
-.emoji-image {
-  color: transparent;
-  display: inline !important;
-}
-
-/* Essential Settings Styles */
-.setting-item button.mod-cta {
-  background: var(--interactive-accent);
-  color: var(--text-on-accent);
-}
-
-.setting-item button:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-/* multiselect checkbox */
-
-/* 让文字和开关在同一行，并垂直居中 */
-.emoji-multi-select-label {
-  display: flex;
-  align-items: center;
-  gap: 8px; /* 文字和开关的间距 */
-  cursor: pointer; /* 显示可点击的手型光标 */
-}
-
-/* 隐藏原始的、不好看的复选框 */
-.emoji-multi-select-toggle {
-  display: none;
-}
-
-/* 开关的轨道（背景） */
-.emoji-toggle-slider {
-  position: relative; /* 用于定位内部的圆点 */
-  width: 40px;
-  height: 22px;
-  background-color: var(--background-modifier-border-hover); /* 关闭时的颜色 */
-  border-radius: 11px; /* 圆角 */
-  transition: background-color 0.2s; /* 背景色渐变动画 */
-}
-
-/* 开关的圆点 */
-.emoji-toggle-slider::before {
+.emoji-picker-modal .emoji-pending::before {
   content: "";
   position: absolute;
-  width: 18px;
-  height: 18px;
-  left: 2px;
-  top: 2px;
-  background-color: var(--toggle-thumb-color); /* 圆点的颜色 */
-  border-radius: 50%; /* 让它变成圆形 */
-  transition: transform 0.1s; /* 位移动画 */
+  inset: 15%;
+  border-radius: var(--radius-m);
+  background: var(--background-modifier-border);
+  opacity: 0.55;
+  pointer-events: none;
 }
 
-/* --- 当开关被打开时 --- */
-
-/* 改变轨道的背景色 */
-.emoji-multi-select-toggle:checked + .emoji-toggle-slider {
-  background-color: var(--interactive-accent); /* 打开时的颜色 */
-}
-
-/* 把圆点移动到右边 */
-.emoji-multi-select-toggle:checked + .emoji-toggle-slider::before {
-  transform: translateX(18px);
-}
-
-/* Made by section - simple and elegant */
-.emoji-made-by {
-  text-align: left;
-  margin: 0.5rem 0 0.5rem 0;
+.emoji-picker-modal .emoji-fallback {
+  font-size: var(--font-ui-smaller);
   color: var(--text-muted);
-  font-size: var(--font-ui-small);
-  opacity: 0.8;
+  overflow-wrap: anywhere;
+  text-align: center;
+  line-height: 1.2;
+  overflow: hidden;
+  max-height: 2.4em;
 }
 
-.emoji-made-by a {
-  color: var(--interactive-accent);
-  text-decoration: none;
-  font-weight: 500;
-  transition: all 0.2s ease;
+/* Settings */
+.emoji-pack-management {
+  flex-wrap: wrap;
 }
 
-.emoji-made-by a:hover {
-  color: var(--interactive-accent-hover);
-  text-decoration: underline;
+.emoji-pack-list {
+  flex-basis: 100%;
+  min-width: 0;
+}
+
+.emoji-pack-list .emoji-url-preview-list {
+  margin-top: 0.5rem;
+}
+
+.emoji-add-input {
+  width: 100%;
 }
 
 .emoji-settings .setting-item-control textarea {
   width: 100%;
   min-height: 80px;
-  /* margin-top: 0.5rem; */
 }
 
 /* Specific styling for multi-line input settings */
@@ -341,7 +296,6 @@
 
 .emoji-settings .emoji-setting-multiline .setting-item-control {
   width: 100%;
-  /* margin-top: 0.5rem; */
 }
 
 /* Only add resize capability for multiline textareas (inherits base styles above) */
@@ -350,7 +304,7 @@
 }
 
 /* Code formatting in settings descriptions */
-.setting-item-description code {
+.emoji-settings .setting-item-description code {
   background: var(--background-modifier-border);
   color: var(--text-accent);
   padding: 0.1em 0.3em;

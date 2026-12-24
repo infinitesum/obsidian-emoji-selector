@@ -1,453 +1,148 @@
-import { EmojiItem } from './types';
+import type { EmojiItem } from './types';
+import { renderEmoji } from './emoji-cell';
 
-/**
- * Virtual scrolling renderer for emoji lists to improve performance
- * Only renders emojis that are visible in the viewport
- */
+const CELL = 60;
+const GAP = 8;
+const ROW = CELL + GAP;
+const OVERSCAN = 2;
+
 export class VirtualEmojiRenderer {
-    private container: HTMLElement;
-    private scrollContainer: HTMLElement;
-    private emojis: EmojiItem[] = [];
-    private visibleRange: { start: number; end: number } = { start: 0, end: 0 };
-    private itemHeight: number = 60; // Height of each emoji item
-    private itemWidth: number = 60; // Width of each emoji item
-    private itemsPerRow: number = 1;
-    private containerWidth: number = 0;
-    private containerHeight: number = 400;
-    private totalRows: number = 0;
-    private overscan: number = 5; // Number of extra rows to render outside viewport
-    private intersectionObserver: IntersectionObserver | null = null;
-    private resizeObserver: ResizeObserver | null = null;
-    private onEmojiClick: (emoji: EmojiItem) => void;
-    private customCssClasses: string = '';
+    private items: readonly EmojiItem[] = [];
+    private readonly cells = new Map<number, HTMLElement>();
+    private readonly observer: ResizeObserver;
+    private columns = 1;
+    private selected = -1;
+    private height = 0;
 
     constructor(
-        container: HTMLElement,
-        scrollContainer: HTMLElement,
-        onEmojiClick: (emoji: EmojiItem) => void,
-        customCssClasses: string = ''
+        private readonly container: HTMLElement,
+        private readonly viewport: HTMLElement,
+        private readonly onSelect: (emoji: EmojiItem) => void,
+        private readonly classes: string
     ) {
-        this.container = container;
-        this.scrollContainer = scrollContainer;
-        this.onEmojiClick = onEmojiClick;
-        this.customCssClasses = customCssClasses;
-
-        this.setupContainer();
-        this.setupEventDelegation();
-        this.setupObservers();
-        this.calculateDimensions();
+        viewport.addEventListener('scroll', this.render, { passive: true });
+        container.addEventListener('click', this.click);
+        this.observer = new ResizeObserver(this.resize);
+        this.observer.observe(viewport);
     }
 
-    /**
-     * Set up the container for virtual scrolling
-     */
-    private setupContainer(): void {
-        // Add CSS classes instead of hardcoded styles
-        this.container.addClass('emoji-virtual-container');
-        this.scrollContainer.addClass('emoji-virtual-scroll');
+    setEmojis(items: readonly EmojiItem[]): void {
+        this.items = items;
+        this.selected = -1;
+        this.cells.clear();
+        this.container.empty();
+        this.container.removeAttribute('aria-activedescendant');
+        this.columns = this.measureColumns();
+        this.layout(0);
     }
 
-    /**
-     * Set up event delegation for efficient emoji click handling
-     * Replaces individual emoji listeners with a single delegated listener
-     */
-    private setupEventDelegation(): void {
-        // Use event delegation instead of individual listeners for better performance
-        this.container.addEventListener('click', (event) => {
-            const target = event.target as HTMLElement;
-
-            // Find the closest emoji item element
-            const emojiElement = target.closest('.emoji-item') as HTMLElement;
-            if (!emojiElement) return;
-
-            // Get the emoji key from the data attribute
-            const emojiKey = emojiElement.getAttribute('data-emoji-key');
-            if (!emojiKey) return;
-
-            // Find the emoji object by key
-            const emoji = this.emojis.find(e => e.key === emojiKey);
-            if (emoji) {
-                this.onEmojiClick(emoji);
-            }
-        });
-
-        // Add keyboard navigation support for the container
-        this.container.addEventListener('keydown', (event) => {
-            this.handleContainerKeyNavigation(event);
-        });
+    private measureColumns(): number {
+        return Math.max(1, Math.floor((this.viewport.clientWidth + GAP) / ROW));
     }
 
-    /**
-     * Handle keyboard navigation within the emoji container
-     */
-    private handleContainerKeyNavigation(event: KeyboardEvent): void {
-        // Only handle navigation if container is focused
-        if (document.activeElement !== this.container) return;
-
-        const selectedElement = this.container.querySelector('.emoji-selected') as HTMLElement;
-        if (!selectedElement) return;
-
-        const emojiKey = selectedElement.getAttribute('data-emoji-key');
-        if (!emojiKey) return;
-
-        const currentIndex = this.emojis.findIndex(e => e.key === emojiKey);
-        if (currentIndex === -1) return;
-
-        let newIndex = currentIndex;
-
-        switch (event.key) {
-            case 'ArrowRight':
-                event.preventDefault();
-                newIndex = Math.min(currentIndex + 1, this.emojis.length - 1);
-                break;
-            case 'ArrowLeft':
-                event.preventDefault();
-                newIndex = Math.max(currentIndex - 1, 0);
-                break;
-            case 'ArrowDown':
-                event.preventDefault();
-                newIndex = Math.min(currentIndex + this.itemsPerRow, this.emojis.length - 1);
-                break;
-            case 'ArrowUp':
-                event.preventDefault();
-                newIndex = Math.max(currentIndex - this.itemsPerRow, 0);
-                break;
-            case 'Enter':
-            case ' ':
-                event.preventDefault();
-                const emoji = this.emojis[currentIndex];
-                if (emoji) {
-                    this.onEmojiClick(emoji);
-                }
-                return;
-        }
-
-        if (newIndex !== currentIndex) {
-            this.selectEmojiByIndex(newIndex);
-        }
-    }
-
-    /**
-     * Select emoji by index and ensure it's visible
-     */
-    public selectEmojiByIndex(index: number): void {
-        if (index < 0 || index >= this.emojis.length) return;
-
-        // Remove previous selection
-        const previousSelected = this.container.querySelector('.emoji-selected');
-        if (previousSelected) {
-            previousSelected.classList.remove('emoji-selected');
-        }
-
-        // Ensure the emoji is visible
-        this.scrollToEmoji(index);
-
-        // Add selection to new emoji (after a brief delay to ensure rendering)
-        window.setTimeout(() => {
-            const emoji = this.emojis[index];
-            const emojiElement = this.container.querySelector(`[data-emoji-key="${emoji.key}"]`);
-            if (emojiElement) {
-                emojiElement.classList.add('emoji-selected');
-            }
-        }, 50);
-    }
-
-    /**
-     * Set up intersection observer for efficient scrolling detection
-     */
-    private setupObservers(): void {
-        // Intersection observer to detect when container is visible
-        this.intersectionObserver = new IntersectionObserver(
-            (entries) => {
-                entries.forEach(entry => {
-                    if (entry.isIntersecting) {
-                        this.updateVisibleRange();
-                    }
-                });
-            },
-            {
-                root: this.scrollContainer,
-                rootMargin: '50px',
-                threshold: 0
-            }
-        );
-
-        // Observe the container
-        this.intersectionObserver.observe(this.container);
-
-        // Resize observer to handle container size changes
-        this.resizeObserver = new ResizeObserver(() => {
-            this.calculateDimensions();
-            this.updateVisibleRange();
-        });
-
-        this.resizeObserver.observe(this.container);
-        this.resizeObserver.observe(this.scrollContainer);
-
-        // Scroll event listener for updating visible range
-        this.scrollContainer.addEventListener('scroll', () => {
-            this.updateVisibleRange();
-        }, { passive: true });
-    }
-
-    /**
-     * Calculate container dimensions and items per row
-     */
-    private calculateDimensions(): void {
-        const containerRect = this.container.getBoundingClientRect();
-        const scrollRect = this.scrollContainer.getBoundingClientRect();
-
-        this.containerWidth = containerRect.width || this.scrollContainer.clientWidth;
-        this.containerHeight = scrollRect.height || 400;
-
-        // Calculate items per row based on container width and item width
-        // Account for gaps between items (8px gap from CSS)
-        const gap = 8;
-        this.itemsPerRow = Math.floor((this.containerWidth + gap) / (this.itemWidth + gap)) || 1;
-
-        // Recalculate total rows
-        this.totalRows = Math.ceil(this.emojis.length / this.itemsPerRow);
-
-        // Update container height to accommodate all items
-        this.updateContainerHeight();
-    }
-
-    /**
-     * Update the total height of the container for proper scrolling
-     */
-    private updateContainerHeight(): void {
-        const totalHeight = this.totalRows * (this.itemHeight + 8); // 8px gap
-        this.container.setCssProps({ height: `${totalHeight}px` });
-    }
-
-    /**
-     * Set the emojis to be rendered
-     */
-    public setEmojis(emojis: EmojiItem[]): void {
-        this.emojis = emojis;
-        this.calculateDimensions();
-        // Force re-render when emojis change, even if visible range is the same
-        this.forceRender();
-    }
-
-    /**
-     * Force re-render of visible items (used when emoji content changes)
-     */
-    private forceRender(): void {
-        // Calculate the visible range
-        this.calculateVisibleRange();
-        // Always render, even if range hasn't changed
-        this.renderVisibleItems();
-    }
-
-    /**
-     * Calculate visible range without triggering render
-     */
-    private calculateVisibleRange(): void {
-        if (this.emojis.length === 0 || this.itemsPerRow === 0) {
-            this.visibleRange = { start: 0, end: 0 };
-            return;
-        }
-
-        const scrollTop = this.scrollContainer.scrollTop;
-        const gap = 8;
-        const rowHeight = this.itemHeight + gap;
-
-        // Calculate visible row range
-        const startRow = Math.floor(scrollTop / rowHeight);
-        const endRow = Math.ceil((scrollTop + this.containerHeight) / rowHeight);
-
-        // Add overscan for smooth scrolling
-        const startRowWithOverscan = Math.max(0, startRow - this.overscan);
-        const endRowWithOverscan = Math.min(this.totalRows, endRow + this.overscan);
-
-        // Convert row range to item range
-        const startIndex = startRowWithOverscan * this.itemsPerRow;
-        const endIndex = Math.min(this.emojis.length, endRowWithOverscan * this.itemsPerRow);
-
-        this.visibleRange = { start: startIndex, end: endIndex };
-    }
-
-    /**
-     * Update the visible range based on scroll position
-     */
-    private updateVisibleRange(): void {
-        const oldStart = this.visibleRange.start;
-        const oldEnd = this.visibleRange.end;
-
-        // Calculate new visible range
-        this.calculateVisibleRange();
-
-        // Only render if range changed
-        if (this.visibleRange.start !== oldStart || this.visibleRange.end !== oldEnd) {
-            this.renderVisibleItems();
-        }
-    }
-
-    /**
-     * Render only the visible emoji items
-     */
-    private renderVisibleItems(): void {
-        // Clear existing emoji items but preserve other elements
-        const existingEmojis = this.container.querySelectorAll('.emoji-item');
-        existingEmojis.forEach(element => element.remove());
-
-        if (this.emojis.length === 0) {
-            return;
-        }
-
-        const fragment = createFragment();
-        const gap = 8;
-
-        // Render visible items
-        for (let i = this.visibleRange.start; i < this.visibleRange.end; i++) {
-            if (i >= this.emojis.length) break;
-
-            const emoji = this.emojis[i];
-            const emojiElement = this.createEmojiElement(emoji, i);
-            fragment.appendChild(emojiElement);
-        }
-
-        this.container.appendChild(fragment);
-    }
-
-    /**
-     * Create a single emoji element with absolute positioning
-     */
-    private createEmojiElement(emoji: EmojiItem, index: number): HTMLElement {
-        const emojiElement = createDiv({
-            cls: 'emoji-item emoji-clickable',
-            attr: {
-                'data-emoji-key': emoji.key,
-                'title': emoji.text
-            }
-        });
-
-        // Calculate position
-        const row = Math.floor(index / this.itemsPerRow);
-        const col = index % this.itemsPerRow;
-        const gap = 8;
-
-        const left = col * (this.itemWidth + gap);
-        const top = row * (this.itemHeight + gap);
-
-        // Set positioning using CSS properties
-        emojiElement.addClass('emoji-virtual-item');
-        emojiElement.setCssProps({
-            left: `${left}px`,
-            top: `${top}px`,
-            width: `${this.itemWidth}px`,
-            height: `${this.itemHeight}px`
-        });
-
-        // Create emoji display
-        const emojiIcon = createSpan({
-            cls: 'emoji-icon'
-        });
-
-        if (emoji.type === 'image' && emoji.url) {
-            createEl('img', {
-                cls: `emoji-image ${this.customCssClasses}`.trim(),
-                attr: {
-                    'src': emoji.url,
-                    'alt': emoji.text,
-                    'title': emoji.text
-                },
-                parent: emojiIcon
-            });
+    private readonly resize = (): void => {
+        const columns = this.measureColumns();
+        if (columns !== this.columns) {
+            const first = Math.floor(this.viewport.scrollTop / ROW) * this.columns;
+            this.columns = columns;
+            this.cells.clear();
+            this.container.empty();
+            this.layout(Math.floor(first / columns) * ROW);
         } else {
-            emojiIcon.textContent = emoji.icon;
-            emojiIcon.className = `emoji-icon emoji-text ${this.customCssClasses}`.trim();
-            emojiIcon.setAttribute('title', emoji.text);
+            this.render();
+        }
+    };
+
+    private readonly click = (event: MouseEvent): void => {
+        const cell = (event.target as Element).closest<HTMLElement>('.emoji-item');
+        if (!cell) return;
+        const item = this.items[Number(cell.dataset.index)];
+        if (item) this.onSelect(item);
+    };
+
+    /** Search input navigation moves one item. Grid navigation moves by row. */
+    navigate(direction: -1 | 1, byRow = false): void {
+        const count = this.items.length;
+        if (!count) return;
+        let index = this.selected + direction * (byRow ? this.columns : 1);
+        if (this.selected < 0) {
+            index = direction < 0 ? count - 1 : Math.floor(this.viewport.scrollTop / ROW) * this.columns;
+        } else if (!byRow) {
+            index = (index + count) % count;
+        }
+        this.select(Math.max(0, Math.min(index, count - 1)));
+    }
+
+    focus(): void {
+        this.container.focus({ preventScroll: true });
+        if (this.selected < 0) this.navigate(1);
+    }
+
+    insertSelection(): void {
+        const item = this.items[this.selected];
+        if (item) this.onSelect(item);
+    }
+
+    private select(index: number): void {
+        const previous = this.cells.get(this.selected);
+        previous?.removeClass('emoji-selected');
+        previous?.setAttribute('aria-selected', 'false');
+        this.selected = index;
+        const top = Math.floor(index / this.columns) * ROW;
+        const { scrollTop, clientHeight } = this.viewport;
+        this.layout(Math.min(top, Math.max(scrollTop, top + CELL - clientHeight)));
+        const cell = this.cells.get(index);
+        if (cell) {
+            cell.addClass('emoji-selected');
+            cell.setAttribute('aria-selected', 'true');
+            this.container.setAttribute('aria-activedescendant', cell.id);
+        }
+    }
+
+    private readonly render = (): void => this.layout(this.viewport.scrollTop);
+
+    private layout(scrollTop: number): void {
+        const viewportHeight = this.viewport.clientHeight;
+        if (!viewportHeight) return;
+        const columns = this.columns;
+        const height = Math.ceil(this.items.length / columns) * ROW;
+        if (height !== this.height) {
+            this.container.style.height = height + 'px';
+            this.height = height;
+        }
+        const top = Math.min(Math.max(0, scrollTop), Math.max(0, height - viewportHeight));
+        if (top !== this.viewport.scrollTop) this.viewport.scrollTop = top;
+        const first = Math.max(0, Math.floor(top / ROW) - OVERSCAN) * columns;
+        const last = Math.min(this.items.length, (Math.ceil((top + viewportHeight) / ROW) + OVERSCAN) * columns);
+
+        for (const [index, cell] of this.cells) {
+            if (index < first || index >= last) {
+                cell.remove();
+                this.cells.delete(index);
+            }
         }
 
-        emojiElement.appendChild(emojiIcon);
-
-        // No individual click handler needed - using event delegation
-        // Make element focusable for keyboard navigation
-        emojiElement.setAttribute('tabindex', '-1');
-
-        return emojiElement;
-    }
-
-    /**
-     * Scroll to a specific emoji by index
-     */
-    public scrollToEmoji(index: number): void {
-        if (index < 0 || index >= this.emojis.length) return;
-
-        const row = Math.floor(index / this.itemsPerRow);
-        const gap = 8;
-        const targetScrollTop = row * (this.itemHeight + gap);
-
-        this.scrollContainer.scrollTo({
-            top: targetScrollTop,
-            behavior: 'smooth'
-        });
-    }
-
-    /**
-     * Get the currently visible emoji indices
-     */
-    public getVisibleRange(): { start: number; end: number } {
-        return { ...this.visibleRange };
-    }
-
-    /**
-     * Update item dimensions (useful for responsive design)
-     */
-    public updateItemDimensions(width: number, height: number): void {
-        this.itemWidth = width;
-        this.itemHeight = height;
-        this.calculateDimensions();
-        this.updateVisibleRange();
-    }
-
-    /**
-     * Update custom CSS classes for emojis
-     */
-    public updateCustomCssClasses(classes: string): void {
-        this.customCssClasses = classes;
-        // Re-render visible items to apply new classes
-        this.renderVisibleItems();
-    }
-
-    /**
-     * Get total number of emojis
-     */
-    public getTotalCount(): number {
-        return this.emojis.length;
-    }
-
-    /**
-     * Get emoji at specific index
-     */
-    public getEmojiAt(index: number): EmojiItem | null {
-        return this.emojis[index] || null;
-    }
-
-    /**
-     * Find emoji index by key
-     */
-    public findEmojiIndex(key: string): number {
-        return this.emojis.findIndex(emoji => emoji.key === key);
-    }
-
-    /**
-     * Clean up observers and event listeners
-     */
-    public destroy(): void {
-        if (this.intersectionObserver) {
-            this.intersectionObserver.disconnect();
-            this.intersectionObserver = null;
+        for (let i = first; i < last; i++) {
+            if (this.cells.has(i)) continue;
+            const cell = this.container.createDiv({
+                cls: 'emoji-item',
+                attr: { id: 'emoji-selector-item-' + i, role: 'option', 'data-index': i }
+            });
+            cell.toggleClass('emoji-selected', i === this.selected);
+            cell.setAttribute('aria-selected', String(i === this.selected));
+            cell.style.left = `calc(50% + ${(i % columns) * ROW - (columns * ROW - GAP) / 2}px)`;
+            cell.style.top = Math.floor(i / columns) * ROW + 'px';
+            cell.style.width = cell.style.height = CELL + 'px';
+            renderEmoji(cell, this.items[i], this.classes);
+            this.cells.set(i, cell);
         }
+    }
 
-        if (this.resizeObserver) {
-            this.resizeObserver.disconnect();
-            this.resizeObserver = null;
-        }
-
-        // Remove scroll event listener
-        this.scrollContainer.removeEventListener('scroll', this.updateVisibleRange.bind(this));
+    destroy(): void {
+        this.observer.disconnect();
+        this.viewport.removeEventListener('scroll', this.render);
+        this.container.removeEventListener('click', this.click);
+        this.cells.clear();
+        this.items = [];
     }
 }

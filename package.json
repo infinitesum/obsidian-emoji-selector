@@ -1,12 +1,15 @@
 {
   "name": "obsidian-emoji-selector",
-  "version": "1.2.0",
+  "packageManager": "pnpm@11.28.7",
+  "version": "1.4.0",
   "description": "Insert custom emojis from OWO format collections with quick search, auto-suggestions, and customizable templates for Obsidian",
   "main": "main.js",
   "scripts": {
     "dev": "node esbuild.config.mjs",
-    "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
-    "version": "node version-bump.mjs && git add manifest.json versions.json"
+    "build": "tsc && node esbuild.config.mjs production",
+    "version": "node version-bump.mjs && git add manifest.json versions.json",
+    "test": "node --test tests/*.test.mjs",
+    "lint": "eslint ."
   },
   "keywords": [
     "obsidian",
@@ -17,13 +20,15 @@
   "author": "summer",
   "license": "MIT",
   "devDependencies": {
-    "@types/node": "^16.11.6",
-    "@typescript-eslint/eslint-plugin": "5.29.0",
-    "@typescript-eslint/parser": "5.29.0",
-    "builtin-modules": "3.3.0",
-    "esbuild": "0.17.3",
-    "obsidian": "latest",
-    "tslib": "2.4.0",
-    "typescript": "4.7.4"
+    "@types/node": "^24",
+    "esbuild": "^0.28.2",
+    "eslint": "^9.39.4",
+    "eslint-plugin-obsidianmd": "^0.6.0",
+    "obsidian": "1.16.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.59.1"
+  },
+  "dependencies": {
+    "fastest-levenshtein": "^1.0.16"
   }
 }

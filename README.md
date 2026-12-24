@@ -59,6 +59,14 @@ Type trigger character + emoji name in the editor:
 Click the toolbar icon or use command palette to search for "Emoji Selector"
 
 
+### Random emoji strip
+
+Swipe left on the row above the pack tabs to keep browsing. You can also drag with a mouse, use a trackpad or scroll wheel, or click the right arrow. Click the shuffle icon on the left for a fresh mix.
+
+Each round shows every loaded emoji once in a shuffled order. Search and tab changes affect only the grid. The strip uses the same templates, spacing, multi-select mode and recent history as the grid.
+
+The strip is on by default. Turn off **Show random emoji strip** under **Settings → Emoji selector** to hide it the next time you open the picker.
+
 ### Keyboard Shortcuts
 
 | Shortcut | Function |
@@ -66,6 +74,7 @@ Click the toolbar icon or use command palette to search for "Emoji Selector"
 | `::` or `：：` | Trigger quick insert (default, customizable in settings) |
 | `Tab` / `Shift+Tab` | Switch emoji pack collections in panel |
 | `Ctrl+M` | Toggle multi-select mode in panel (when search box is focused) |
+| `Alt/Option + ↑` | Focus the random strip, then use `←` / `→` to browse and `Enter` to insert |
 | `↑` / `↓` | Navigate emoji selection |
 | `Enter` | Select emoji |
 | `Esc` | Close panel |
@@ -168,14 +177,16 @@ A: Make sure "Enable Quick Input" is enabled in settings.
 ### Build Project
 
 ```bash
-# Install dependencies
-pnpm install
+# Use Node.js 24 and the pnpm version specified in package.json
+pnpm install --frozen-lockfile
 
 # Development mode
-pnpm dev
+pnpm run dev
 
 # Build production version
-pnpm build
+pnpm run lint
+pnpm test
+pnpm run build
 ```
 
 

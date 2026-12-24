@@ -1,4 +1,4 @@
-import { requestUrl, App } from 'obsidian';
+import { requestUrl, App, TFile, normalizePath } from 'obsidian';
 import { EmojiItem, EmojiCollection } from './types';
 import { EmojiValidator } from './emoji-storage';
 import { EmojiCacheManager } from './emoji-cache';
@@ -85,7 +85,7 @@ export class OwoFileParser {
         // Validate URL format
         try {
             new URL(url);
-        } catch (error) {
+        } catch {
             throw new Error(`Invalid URL format: ${url}`);
         }
 
@@ -101,15 +101,16 @@ export class OwoFileParser {
             const response = await requestUrl({ url });
 
             // requestUrl throws on 400+ status by default, so we don't need to check response.ok
-            const jsonData = JSON.parse(response.text);
+            const jsonData: unknown = JSON.parse(response.text);
 
-            // Cache the parsed JSON data
+            const collections = this.parseOwoData(jsonData, url);
+            // Cache only validated data
             if (this.cacheManager) {
                 const etag = response.headers['etag'] || response.headers['ETag'] || undefined;
-                await this.cacheManager.setCachedData(url, jsonData, etag);
+                this.cacheManager.setCachedData(url, jsonData, etag);
             }
 
-            return this.parseOwoData(jsonData, url);
+            return collections;
         } catch (error) {
             if (error instanceof TypeError) {
                 throw new Error(`Network error loading ${url}: ${error.message}`);
@@ -135,17 +136,18 @@ export class OwoFileParser {
         }
 
         try {
-            const content = await this.app.vault.adapter.read(filePath);
-            const jsonData = JSON.parse(content);
+            const content = await this.app.vault.adapter.read(normalizePath(filePath));
+            const jsonData: unknown = JSON.parse(content);
 
-            // Cache the data
+            const collections = this.parseOwoData(jsonData, filePath);
+            // Cache only validated data
             if (this.cacheManager) {
-                await this.cacheManager.setCachedData(filePath, jsonData);
+                this.cacheManager.setCachedData(filePath, jsonData);
             }
 
-            return this.parseOwoData(jsonData, filePath);
+            return collections;
         } catch (error) {
-            throw new Error(`Failed to load local file ${filePath}: ${error.message}`);
+            throw new Error(`Failed to load local file ${filePath}: ${error instanceof Error ? error.message : String(error)}`);
         }
     }
 
@@ -154,11 +156,11 @@ export class OwoFileParser {
      */
     static parseOwoContent(content: string, filePath: string): EmojiCollection[] {
         try {
-            const data = JSON.parse(content);
+            const data: unknown = JSON.parse(content);
             return this.parseOwoData(data, filePath);
         } catch (error) {
             console.error(`Failed to parse OWO file ${filePath}:`, error);
-            throw new Error(`Invalid JSON in file ${filePath}: ${error.message}`);
+            throw new Error(`Invalid JSON in file ${filePath}: ${error instanceof Error ? error.message : String(error)}`);
         }
     }
 
@@ -172,14 +174,14 @@ export class OwoFileParser {
 
         const collections: EmojiCollection[] = [];
 
-        for (const [categoryName, categoryData] of Object.entries(data as OwoFileStructure)) {
+        for (const [categoryName, categoryData] of Object.entries(data)) {
             try {
                 const collection = this.parseCategory(categoryName, categoryData, filePath);
                 if (collection.items.length > 0) {
                     collections.push(collection);
                 }
             } catch (error) {
-                console.warn(`Skipping category ${categoryName} in ${filePath}:`, error.message);
+                console.warn(`Skipping category ${categoryName} in ${filePath}:`, error instanceof Error ? error.message : String(error));
             }
         }
 
@@ -207,7 +209,7 @@ export class OwoFileParser {
                     console.warn(`Invalid emoji item at index ${i} in category ${categoryName}`);
                 }
             } catch (error) {
-                console.warn(`Failed to parse emoji item at index ${i} in category ${categoryName}:`, error.message);
+                console.warn(`Failed to parse emoji item at index ${i} in category ${categoryName}:`, error instanceof Error ? error.message : String(error));
             }
         }
 
@@ -293,8 +295,8 @@ export class OwoFileParser {
 
         // For local paths, check if file exists and convert to resource path
         if (this.app) {
-            const file = this.app.vault.getFileByPath(cleanPath);
-            if (file) {
+            const file = this.app.vault.getAbstractFileByPath(normalizePath(cleanPath));
+            if (file instanceof TFile) {
                 // Generate temporary resource path (blob URL) for display
                 // Note: This URL is temporary and only valid in current session
                 return this.app.vault.getResourcePath(file);
@@ -368,30 +370,31 @@ export class OwoFileParser {
      * Merge multiple emoji collections, handling name conflicts
      */
     static mergeCollections(collections: EmojiCollection[]): EmojiCollection[] {
-        const mergedMap = new Map<string, EmojiCollection>();
-
+        const merged = new Map<string, EmojiCollection>();
+        const keys = new Map<string, EmojiItem>();
         for (const collection of collections) {
-            const existingCollection = mergedMap.get(collection.name);
-
-            if (existingCollection) {
-                // Merge items from collections with the same name
-                const mergedItems = [...existingCollection.items, ...collection.items];
-
-                // Remove duplicates based on key
-                const uniqueItems = mergedItems.filter((item, index, array) =>
-                    array.findIndex(i => i.key === item.key) === index
-                );
-
-                mergedMap.set(collection.name, {
-                    ...existingCollection,
-                    items: uniqueItems,
-                    source: `${existingCollection.source}, ${collection.source}`
-                });
+            let group = merged.get(collection.name);
+            if (!group) {
+                group = { ...collection, items: [] };
+                merged.set(collection.name, group);
             } else {
-                mergedMap.set(collection.name, collection);
+                group.source += ', ' + collection.source;
+            }
+            for (const item of collection.items) {
+                // OWO indices restart at zero in every source. Preserve distinct
+                // items that would otherwise collide in search and recent history.
+                let key = item.key;
+                const existing = keys.get(key);
+                if (existing) {
+                    if (existing.icon === item.icon && existing.text === item.text &&
+                        existing.category === item.category && existing.type === item.type) continue;
+                    let suffix = group.items.length;
+                    do { key = item.key + '_' + suffix++; } while (keys.has(key));
+                }
+                keys.set(key, item);
+                group.items.push(key === item.key ? item : { ...item, key });
             }
         }
-
-        return Array.from(mergedMap.values());
+        return Array.from(merged.values());
     }
 }

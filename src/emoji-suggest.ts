@@ -1,5 +1,5 @@
-import { EditorSuggest, Editor, EditorPosition, TFile, EditorSuggestTriggerInfo, EditorSuggestContext } from 'obsidian';
-import { EmojiItem } from './types';
+import { EditorSuggest, Editor, EditorPosition, EditorSuggestTriggerInfo, EditorSuggestContext } from 'obsidian';
+import { DEFAULT_SETTINGS, EmojiItem } from './types';
 import EmojiSelectorPlugin from '../main';
 import { EmojiFormatter } from './emoji-formatter';
 
@@ -18,18 +18,18 @@ export class EmojiSuggest extends EditorSuggest<EmojiItem> {
         this.limit = 50;
     }
 
-    onTrigger(cursor: EditorPosition, editor: Editor, file: TFile | null): EditorSuggestTriggerInfo | null {
+    onTrigger(cursor: EditorPosition, editor: Editor): EditorSuggestTriggerInfo | null {
         if (!this.plugin.settings.enableQuickInsertion) {
             return null;
         }
 
         // Build/update regex only when config changes
-        const config = this.plugin.settings.quickInsertionTrigger || '::|：：';
+        const config = this.plugin.settings.quickInsertionTrigger || DEFAULT_SETTINGS.quickInsertionTrigger;
         if (config !== this.lastConfig) {
             this.lastConfig = config;
-            // Escape special regex chars and build pattern: (trigger1|trigger2|...)([^\s]*)$
-            const escaped = config.replace(/[.*+?^${}()[\]\\]/g, '\\$&');
-            this.triggerRegex = new RegExp(`(${escaped})([^\\s]*)$`);
+            const triggers = config.split('|').filter(Boolean).sort((a, b) => b.length - a.length)
+                .map(part => part.replace(/[.*+?^${}()[\]\\]/g, '\\$&'));
+            this.triggerRegex = triggers.length ? new RegExp(`(${triggers.join('|')})(\\S*)$`) : null;
         }
 
         if (!this.triggerRegex) return null;
@@ -55,7 +55,7 @@ export class EmojiSuggest extends EditorSuggest<EmojiItem> {
         const { query } = context;
 
         // Ensure emoji manager is initialized
-        const emojiManager = await this.plugin.getEmojiManagerForSettings();
+        const emojiManager = this.plugin.emojiManager;
 
         // Ensure emoji collections are loaded before searching
         // This is critical for quick insertion to work immediately after plugin load
@@ -70,30 +70,17 @@ export class EmojiSuggest extends EditorSuggest<EmojiItem> {
 
         // Use advanced search for better results (supports regex, fuzzy matching, collection filtering)
         const results = emojiManager.advancedSearchWithCollections(query);
-
-        // Limit results and prioritize exact matches
-        return results
-            .sort((a, b) => {
-                // Prioritize exact key matches
-                if (a.key === query && b.key !== query) return -1;
-                if (b.key === query && a.key !== query) return 1;
-
-                // Then prioritize key matches that start with query
-                const aKeyStarts = a.key.toLowerCase().startsWith(query.toLowerCase());
-                const bKeyStarts = b.key.toLowerCase().startsWith(query.toLowerCase());
-                if (aKeyStarts && !bKeyStarts) return -1;
-                if (bKeyStarts && !aKeyStarts) return 1;
-
-                // Then prioritize text matches that start with query
-                const aTextStarts = a.text.toLowerCase().startsWith(query.toLowerCase());
-                const bTextStarts = b.text.toLowerCase().startsWith(query.toLowerCase());
-                if (aTextStarts && !bTextStarts) return -1;
-                if (bTextStarts && !aTextStarts) return 1;
-
-                // Finally sort alphabetically by key
-                return a.key.localeCompare(b.key);
-            })
-            .slice(0, this.limit);
+        // Rank in one pass. Preserve pack order within each rank and avoid
+        // sorting thousands of matches that will never be displayed.
+        if (!query) return results.slice(0, this.limit);
+        const lower = query.toLowerCase();
+        const buckets: EmojiItem[][] = [[], [], [], []];
+        for (const item of results) {
+            const rank = item.key === query ? 0 : item.key.toLowerCase().startsWith(lower) ? 1 :
+                item.text.toLowerCase().startsWith(lower) ? 2 : 3;
+            if (buckets[rank].length < this.limit) buckets[rank].push(item);
+        }
+        return buckets.flat().slice(0, this.limit);
     }
 
     /**
@@ -105,7 +92,7 @@ export class EmojiSuggest extends EditorSuggest<EmojiItem> {
         // Create emoji preview
         const emojiPreview = el.createDiv('emoji-suggest-preview');
         if (emoji.type === 'image' && emoji.url) {
-            const img = emojiPreview.createEl('img', {
+            emojiPreview.createEl('img', {
                 attr: {
                     src: emoji.url,
                     alt: emoji.text,
@@ -115,7 +102,7 @@ export class EmojiSuggest extends EditorSuggest<EmojiItem> {
             });
             // Styles are now handled by CSS class 'emoji-suggest-image'
         } else {
-            const span = emojiPreview.createSpan({
+            emojiPreview.createSpan({
                 text: emoji.icon,
                 cls: 'emoji-suggest-text'
             });
@@ -143,30 +130,11 @@ export class EmojiSuggest extends EditorSuggest<EmojiItem> {
     /**
      * Handle when user selects a suggestion
      */
-    async selectSuggestion(emoji: EmojiItem, evt: MouseEvent | KeyboardEvent): Promise<void> {
+    selectSuggestion(emoji: EmojiItem): void {
         if (!this.context) return;
-
-        const { editor } = this.context;
-
-        // Generate the emoji HTML using EmojiFormatter
-        const emojiHtml = EmojiFormatter.generateEmojiHtml(emoji, this.plugin.settings);
-
-        // Add space after emoji if enabled in single-select mode setting
-        const shouldAddSpace = this.plugin.settings.addSpaceAfterEmoji;
-        const textToInsert = shouldAddSpace ? emojiHtml + ' ' : emojiHtml;
-
-        // Replace the trigger text (including the :) with the emoji
-        editor.replaceRange(
-            textToInsert,
-            this.context.start,
-            this.context.end
-        );
-
-        // Add to recent emojis if enabled
-        const emojiManager = await this.plugin.getEmojiManagerForSettings();
-        await emojiManager.addToRecent(emoji);
-
-        // Close the suggestion popup
+        const { editor, start, end } = this.context;
+        editor.replaceRange(EmojiFormatter.formatInsertion(emoji, this.plugin.settings), start, end);
         this.close();
+        void this.plugin.emojiManager.addToRecent(emoji).catch(error => console.warn('Failed to save recent emoji', error));
     }
 }

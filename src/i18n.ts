@@ -1,3 +1,5 @@
+import { getLanguage, requireApiVersion } from 'obsidian';
+
 export interface I18nStrings {
     // Command
     openEmojiPicker: string;
@@ -34,6 +36,7 @@ export interface I18nStrings {
     quickInsertionTriggerDesc: string;
 
     // Advanced search
+    debugLevel: string;
     advancedSearch: string;
     enableRegexSearch: string;
     enableRegexSearchDesc: string;
@@ -73,6 +76,11 @@ export interface I18nStrings {
     noEmojisFound: string;
     all: string;
     recent: string;
+    random: string;
+    reshuffle: string;
+    moreRandom: string;
+    enableRandomEmojis: string;
+    enableRandomEmojisDesc: string;
 
     // Notices
     invalidUrls: string;
@@ -139,6 +147,7 @@ const EN_STRINGS: I18nStrings = {
     quickInsertionTriggerDesc: 'Use `|` to separate, e.g., `::|：：`, `@@|##`',
 
     // Advanced search
+    debugLevel: 'Debug log level',
     advancedSearch: 'Advanced search',
     enableRegexSearch: 'Regex search',
     enableRegexSearchDesc: 'e.g., `.*heart.*`',
@@ -178,6 +187,11 @@ const EN_STRINGS: I18nStrings = {
     noEmojisFound: 'No emojis found',
     all: 'All',
     recent: 'Recent',
+    random: 'Random emojis',
+    reshuffle: 'Shuffle random emojis',
+    moreRandom: 'More random emojis',
+    enableRandomEmojis: 'Show random emoji strip',
+    enableRandomEmojisDesc: 'Swipe left above the tabs to browse a continuous mix of emojis from all packs.',
 
     // Notices
     invalidUrls: 'Please enter valid URLs or local file paths (.json) separated by commas',
@@ -244,6 +258,7 @@ const ZH_CN_STRINGS: I18nStrings = {
     quickInsertionTriggerDesc: '用 `|` 分隔，如 `::|：：`、`@@|##`',
 
     // Advanced search
+    debugLevel: '调试日志级别',
     advancedSearch: '高级搜索',
     enableRegexSearch: '正则搜索',
     enableRegexSearchDesc: '如 `.*heart.*`',
@@ -283,6 +298,11 @@ const ZH_CN_STRINGS: I18nStrings = {
     noEmojisFound: '没找到表情',
     all: '全部',
     recent: '最近',
+    random: '随机表情',
+    reshuffle: '随机换一批',
+    moreRandom: '更多随机表情',
+    enableRandomEmojis: '显示随机表情条',
+    enableRandomEmojisDesc: '在表情包标签上方显示一排随机表情，向左滑动可持续浏览所有表情包。',
 
     // Notices
     invalidUrls: '请输入正确的网址或本地文件路径（.json 文件），多个用逗号隔开',
@@ -337,7 +357,8 @@ export class I18n {
             };
         }
 
-        const obsidianLang = (window as WindowWithMoment).moment?.locale?.() || navigator.language;
+        const obsidianLang = requireApiVersion('1.8.7') ? getLanguage() :
+            (window as WindowWithMoment).moment?.locale?.() || navigator.language;
 
         if (obsidianLang.startsWith('zh')) {
             this.setLanguage('zh-CN');

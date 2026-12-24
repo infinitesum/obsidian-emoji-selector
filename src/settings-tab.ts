@@ -1,411 +1,148 @@
-import { App, PluginSettingTab, Setting, Notice, Modal } from 'obsidian';
-import EmojiSelectorPlugin from '../main';
+import { App, PluginSettingTab, Setting, Notice, Modal, requireApiVersion } from 'obsidian';
+import type { SettingDefinitionItem } from 'obsidian';
+import type EmojiSelectorPlugin from '../main';
+import { DEFAULT_SETTINGS, EmojiSelectorSettings } from './types';
 import { i18n } from './i18n';
 
-/**
- * Settings tab for the Emoji Selector Plugin
- * Provides configuration interface in Obsidian's settings panel
- */
+type Key = keyof EmojiSelectorSettings;
+type Row = {
+    name: string;
+    desc?: string | DocumentFragment;
+} & ({
+    control: { key: Key; type: 'toggle' } |
+        { key: Key; type: 'text' | 'textarea'; placeholder: string } |
+        { key: Key; type: 'slider'; min: number; max: number; step: number };
+} | { render: (setting: Setting) => void });
+
 export class EmojiSelectorSettingTab extends PluginSettingTab {
-    plugin: EmojiSelectorPlugin;
-    private urlTextArea: HTMLTextAreaElement;
-    private updateButton: HTMLButtonElement;
-    private hasUnsavedChanges: boolean = false;
+    private previewContainer!: HTMLElement;
+    private urlTextArea!: HTMLTextAreaElement;
+    private updateButton!: HTMLButtonElement;
+    private hasUnsavedChanges = false;
     private previewCache: Map<string, { name: string; count: number; preview?: string }> | null = null;
 
-    constructor(app: App, plugin: EmojiSelectorPlugin) {
+    constructor(app: App, readonly plugin: EmojiSelectorPlugin) {
         super(app, plugin);
-        this.plugin = plugin;
     }
 
-    display(): void {
-        const { containerEl } = this;
+    private groups(): { heading?: string; items: Row[] }[] {
+        const toggle = (key: Key, name: string, desc: string): Row => ({
+            name, desc, control: { type: 'toggle', key }
+        });
+        const field = (key: Key, name: string, desc: string, placeholder: string, multiline = false): Row => ({
+            name, desc: createFragment(fragment => {
+                for (const part of desc.split(/(`[^`]+`)/)) {
+                    if (part.startsWith('`')) fragment.createEl('code', { text: part.slice(1, -1) });
+                    else fragment.appendText(part);
+                }
+            }),
+            control: { key, type: multiline ? 'textarea' : 'text', placeholder }
+        });
 
-        containerEl.empty();
-        // Add a plugin-specific class to scope our settings CSS and avoid leaking styles
-        containerEl.addClass('emoji-settings');
-        this.previewCache = null; // 每次打开设置页面时清空缓存，重新随机
-
-        // Show loading message initially
-        containerEl.createEl('div', { text: 'Loading settings...' });
-
-        // Ensure all settings are loaded when opening settings tab
-        (async () => {
-            await this.plugin.loadSettings();
-            // Re-render the settings after loading
-            this.renderSettings();
-        })();
-    }
-
-    /**
-     * Set description with code formatting support using DOM API
-     * Safely creates DOM elements instead of using innerHTML
-     */
-    private setDescWithCodeSupport(setting: Setting, text: string): Setting {
-        setting.setDesc(''); // Clear default description
-        this.createFormattedText(setting.descEl, text);
-        return setting;
-    }
-
-    /**
-     * Create formatted text with code support and clickable links using DOM API
-     * Safely parses text with `code` markers and URLs, creates proper DOM elements
-     */
-    private createFormattedText(container: HTMLElement, text: string): void {
-        const parts = text.split(/(`[^`]+`)/);
-
-        parts.forEach(part => {
-            if (part.startsWith('`') && part.endsWith('`')) {
-                // This is a code segment
-                const codeText = part.slice(1, -1); // Remove backticks
-                container.createEl('code', { text: codeText });
-            } else if (part.length > 0) {
-                // Parse URLs in regular text and make them clickable
-                const urlRegex = /(https?:\/\/[^\s]+)/g;
-                const segments = part.split(urlRegex);
-                
-                segments.forEach(segment => {
-                    if (segment.match(urlRegex)) {
-                        // This is a URL, create a clickable link
-                        container.createEl('a', {
-                            text: segment,
-                            href: segment,
-                            attr: {
-                                target: '_blank',
-                                rel: 'noopener noreferrer'
+        return [
+            { items: [
+                field('emojiSize', i18n.t('emojiHeight'), i18n.t('emojiHeightDesc'), DEFAULT_SETTINGS.emojiSize),
+                toggle('enableRandomEmojis', i18n.t('enableRandomEmojis'), i18n.t('enableRandomEmojisDesc')),
+                toggle('rememberLastCollection', i18n.t('rememberLastCollection'), i18n.t('rememberLastCollectionDesc')),
+                { name: i18n.t('owoJsonUrls'), render: row => this.renderUrlManagement(row) }
+            ] },
+            { heading: i18n.t('emojiSpacing'), items: [
+                toggle('addSpaceAfterEmoji', i18n.t('addSpaceAfterEmojiSingle'), i18n.t('addSpaceAfterEmojiSingleDesc')),
+                toggle('addSpaceAfterEmojiInMultiSelect', i18n.t('addSpaceAfterEmojiMulti'), i18n.t('addSpaceAfterEmojiMultiDesc')),
+                field('customCssClasses', i18n.t('customCssClasses'), i18n.t('customCssClassesDesc'), 'my-emoji-class another-class'),
+                field('customEmojiTemplate', i18n.t('customEmojiTemplate'), i18n.t('customEmojiTemplateDesc'),
+                    '<img src="{url}" alt="{text}" title="{text}" class="{classes}">', true),
+                field('customLocalEmojiTemplate', i18n.t('customLocalEmojiTemplate'), i18n.t('customLocalEmojiTemplateDesc'),
+                    i18n.t('customLocalEmojiTemplatePlaceholder'), true)
+            ] },
+            { heading: i18n.t('quickInsertion'), items: [
+                toggle('enableQuickInsertion', i18n.t('enableQuickInsertion'), i18n.t('enableQuickInsertionDesc')),
+                field('quickInsertionTrigger', i18n.t('quickInsertionTrigger'), i18n.t('quickInsertionTriggerDesc'),
+                    DEFAULT_SETTINGS.quickInsertionTrigger)
+            ] },
+            { heading: i18n.t('recentEmojis'), items: [
+                toggle('enableRecentEmojis', i18n.t('enableRecentEmojis'), i18n.t('enableRecentEmojisDesc')),
+                toggle('preferRecentOverRemembered', i18n.t('preferRecentOverRemembered'), i18n.t('preferRecentOverRememberedDesc')),
+                { name: i18n.t('maxRecentEmojis'), desc: i18n.t('maxRecentEmojisDesc'),
+                    control: { type: 'slider', key: 'maxRecentEmojis', min: 1, max: 50, step: 1 } },
+                { name: i18n.t('clearRecentEmojis'), render: row => {
+                    row.addButton(button => {
+                        if (requireApiVersion('1.13.0')) button.setDestructive();
+                        else button.buttonEl.addClass('mod-warning');
+                        button.setButtonText(i18n.t('clearRecentEmojisButton'))
+                        .onClick(async () => {
+                            try {
+                                await this.plugin.emojiManager.clearRecentEmojis();
+                                new Notice(i18n.t('recentEmojisCleared'));
+                            } catch {
+                                new Notice(i18n.t('failedToClearRecentEmojis'));
                             }
                         });
-                    } else if (segment.length > 0) {
-                        // Regular text
-                        container.appendText(segment);
-                    }
-                });
-            }
-        });
+                    });
+                } }
+            ] },
+            { heading: i18n.t('advancedSearch'), items: [
+                toggle('enableRegexSearch', i18n.t('enableRegexSearch'), i18n.t('enableRegexSearchDesc')),
+                toggle('enableFuzzySearch', i18n.t('enableFuzzySearch'), i18n.t('enableFuzzySearchDesc')),
+                { name: i18n.t('debugLevel'), render: row => {
+                    row.addDropdown(dropdown => dropdown.addOptions({
+                        '0': 'Debug', '1': 'Info', '2': 'Warn', '3': 'Error', '4': 'Off'
+                    }).setValue(String(this.plugin.settings.debugLogLevel))
+                        .onChange(value => this.setControlValue('debugLogLevel', Number(value))));
+                } },
+                { name: 'Summer', render: row => {
+                    row.nameEl.empty();
+                    row.nameEl.appendText('Made by ');
+                    row.nameEl.createEl('a', { text: 'Summer', href: 'https://flyalready.com' });
+                    row.controlEl.createEl('a', { text: 'v' + this.plugin.manifest.version,
+                        href: 'https://github.com/infinitesum/obsidian-emoji-selector' });
+                } }
+            ] }
+        ];
     }
 
-    private renderSettings(): void {
-        const { containerEl } = this;
-
-        containerEl.empty();
-
-        // Made by section
-        const madeByEl = containerEl.createDiv('emoji-made-by');
-        madeByEl.appendText('Made by ');
-        madeByEl.createEl('a', {
-            text: 'Summer',
-            href: 'https://flyalready.com',
-            attr: {
-                target: '_blank',
-                rel: 'noopener noreferrer'
-            }
-        });
-        madeByEl.appendText(' with ❤️ | ');
-        madeByEl.createEl('a', {
-            text: `v${this.plugin.manifest.version}`,
-            href: 'https://github.com/infinitesum/obsidian-emoji-selector',
-            attr: {
-                target: '_blank',
-                rel: 'noopener noreferrer'
-            }
-        });
-
-        // Emoji size setting
-        this.setDescWithCodeSupport(
-            new Setting(containerEl)
-                .setName(i18n.t('emojiHeight')),
-            i18n.t('emojiHeightDesc')
-        ).addText(text => text
-            .setPlaceholder('1.2em')
-            .setValue(this.plugin.settings.emojiSize)
-            .onChange(async (value) => {
-                this.plugin.settings.emojiSize = value || '1.2em';
-                await this.plugin.saveSettings();
-            }));
-
-        // URL management section with collapsible raw editor
-        this.renderUrlManagement(containerEl);
-
-        // Remember last collection setting
-        this.setDescWithCodeSupport(
-            new Setting(containerEl)
-                .setName(i18n.t('rememberLastCollection')),
-            i18n.t('rememberLastCollectionDesc')
-        ).addToggle(toggle => toggle
-            .setValue(this.plugin.settings.rememberLastCollection)
-            .onChange(async (value) => {
-                this.plugin.settings.rememberLastCollection = value;
-                // Reset to default when disabled
-                if (!value) {
-                    this.plugin.settings.lastSelectedCollection = 'all';
-                }
-                await this.plugin.saveSettings();
-            }));
-
-        // Emoji spacing settings section (moved up to general section)
-
-        new Setting(containerEl)
-            .setName(i18n.t('emojiSpacing'))
-            .setHeading();
-        // Add space after emoji setting (single-select)
-        this.setDescWithCodeSupport(
-            new Setting(containerEl)
-                .setName(i18n.t('addSpaceAfterEmojiSingle')),
-            i18n.t('addSpaceAfterEmojiSingleDesc')
-        ).addToggle(toggle => toggle
-            .setValue(this.plugin.settings.addSpaceAfterEmoji)
-            .onChange(async (value) => {
-                this.plugin.settings.addSpaceAfterEmoji = value;
-                await this.plugin.saveSettings();
-            }));
-
-        // Add space after emoji setting (multi-select)
-        this.setDescWithCodeSupport(
-            new Setting(containerEl)
-                .setName(i18n.t('addSpaceAfterEmojiMulti')),
-            i18n.t('addSpaceAfterEmojiMultiDesc')
-        ).addToggle(toggle => toggle
-            .setValue(this.plugin.settings.addSpaceAfterEmojiInMultiSelect)
-            .onChange(async (value) => {
-                this.plugin.settings.addSpaceAfterEmojiInMultiSelect = value;
-                await this.plugin.saveSettings();
-            }));
-
-        // Custom CSS classes setting
-        this.setDescWithCodeSupport(
-            new Setting(containerEl)
-                .setName(i18n.t('customCssClasses')),
-            i18n.t('customCssClassesDesc')
-        ).addText(text => text
-            .setPlaceholder('my-emoji-class another-class')
-            .setValue(this.plugin.settings.customCssClasses)
-            .onChange(async (value) => {
-                this.plugin.settings.customCssClasses = value;
-                await this.plugin.saveSettings();
-            }));
-
-        // Custom emoji template setting (for remote images and text emojis)
-        const customTemplateSetting = new Setting(containerEl)
-            .setName(i18n.t('customEmojiTemplate'));
-
-        // Set description with code support using DOM API
-        this.setDescWithCodeSupport(customTemplateSetting, i18n.t('customEmojiTemplateDesc'));
-
-        // Add CSS class for multi-line layout
-        customTemplateSetting.settingEl.addClass('emoji-setting-multiline');
-
-        customTemplateSetting.addTextArea(text => text
-            .setPlaceholder('<img src="{url}" alt="{text}" title="{text}" class="{classes}">')
-            .setValue(this.plugin.settings.customEmojiTemplate)
-            .onChange(async (value) => {
-                this.plugin.settings.customEmojiTemplate = value;
-                await this.plugin.saveSettings();
-            }));
-
-        // Custom local emoji template setting (for vault images)
-        const customLocalTemplateSetting = new Setting(containerEl)
-            .setName(i18n.t('customLocalEmojiTemplate'));
-
-        // Set description with code support using DOM API
-        this.setDescWithCodeSupport(customLocalTemplateSetting, i18n.t('customLocalEmojiTemplateDesc'));
-
-        // Add CSS class for multi-line layout
-        customLocalTemplateSetting.settingEl.addClass('emoji-setting-multiline');
-
-        customLocalTemplateSetting.addTextArea(text => text
-            .setPlaceholder(i18n.t('customLocalEmojiTemplatePlaceholder'))
-            .setValue(this.plugin.settings.customLocalEmojiTemplate)
-            .onChange(async (value) => {
-                this.plugin.settings.customLocalEmojiTemplate = value;
-                await this.plugin.saveSettings();
-            }));
-
-        // Quick insertion settings section
-        new Setting(containerEl)
-            .setName(i18n.t('quickInsertion'))
-            .setHeading();
-
-        // Enable quick insertion setting
-        this.setDescWithCodeSupport(
-            new Setting(containerEl)
-                .setName(i18n.t('enableQuickInsertion')),
-            i18n.t('enableQuickInsertionDesc')
-        ).addToggle(toggle => toggle
-            .setValue(this.plugin.settings.enableQuickInsertion)
-            .onChange(async (value) => {
-                this.plugin.settings.enableQuickInsertion = value;
-                await this.plugin.saveSettings();
-            }));
-
-        // Quick insertion trigger string setting
-        this.setDescWithCodeSupport(
-            new Setting(containerEl)
-                .setName(i18n.t('quickInsertionTrigger')),
-            i18n.t('quickInsertionTriggerDesc')
-        ).addText(text => text
-            .setPlaceholder('::|：：')
-            .setValue(this.plugin.settings.quickInsertionTrigger)
-            .onChange(async (value) => {
-                this.plugin.settings.quickInsertionTrigger = value || '::|：：';
-                await this.plugin.saveSettings();
-            }));
-
-        // Recent emojis settings section
-        new Setting(containerEl)
-            .setName(i18n.t('recentEmojis'))
-            .setHeading();
-
-        // Enable recent emojis setting
-        const enableRecentEmojisSetting = new Setting(containerEl)
-            .setName(i18n.t('enableRecentEmojis'))
-            .setDesc(''); // Clear default description
-        this.createFormattedText(enableRecentEmojisSetting.descEl, i18n.t('enableRecentEmojisDesc'));
-        enableRecentEmojisSetting.addToggle(toggle => toggle
-            .setValue(this.plugin.settings.enableRecentEmojis)
-            .onChange(async (value) => {
-                this.plugin.settings.enableRecentEmojis = value;
-                await this.plugin.saveSettings();
-            }));
-
-        // Prefer recent over remembered setting
-        const preferRecentSetting = new Setting(containerEl)
-            .setName(i18n.t('preferRecentOverRemembered'))
-            .setDesc(''); // Clear default description
-        this.createFormattedText(preferRecentSetting.descEl, i18n.t('preferRecentOverRememberedDesc'));
-        preferRecentSetting.addToggle(toggle => toggle
-            .setValue(this.plugin.settings.preferRecentOverRemembered)
-            .onChange(async (value) => {
-                this.plugin.settings.preferRecentOverRemembered = value;
-                await this.plugin.saveSettings();
-            }));
-
-        // Max recent emojis setting
-        const maxRecentEmojisSetting = new Setting(containerEl)
-            .setName(i18n.t('maxRecentEmojis'))
-            .setDesc(''); // Clear default description
-        this.createFormattedText(maxRecentEmojisSetting.descEl, i18n.t('maxRecentEmojisDesc'));
-        maxRecentEmojisSetting.addSlider(slider => slider
-            .setLimits(1, 50, 1)
-            .setValue(this.plugin.settings.maxRecentEmojis)
-            .setDynamicTooltip()
-            .onChange(async (value) => {
-                this.plugin.settings.maxRecentEmojis = value;
-                await this.plugin.saveSettings();
-            }));
-
-        // Clear recent emojis button
-        new Setting(containerEl)
-            .setName(i18n.t('clearRecentEmojis'))
-            .addButton(button => button
-            .setButtonText(i18n.t('clearRecentEmojisButton'))
-            .setWarning()
-            .onClick(async () => {
-                try {
-                    const emojiManager = await this.plugin.getEmojiManagerForSettings();
-                    await emojiManager.clearRecentEmojis();
-                    new Notice(i18n.t('recentEmojisCleared'));
-                } catch (error) {
-                    console.error('Failed to clear recent emojis:', error);
-                    new Notice(i18n.t('failedToClearRecentEmojis'));
-                }
-            }));
-
-        // Advanced search settings section (moved to the end)
-        new Setting(containerEl)
-            .setName(i18n.t('advancedSearch'))
-            .setHeading();
-
-        // Enable regex search setting
-        const enableRegexSearchSetting = new Setting(containerEl)
-            .setName(i18n.t('enableRegexSearch'))
-            .setDesc(''); // Clear default description
-        this.createFormattedText(enableRegexSearchSetting.descEl, i18n.t('enableRegexSearchDesc'));
-        enableRegexSearchSetting.addToggle(toggle => toggle
-            .setValue(this.plugin.settings.enableRegexSearch)
-            .onChange(async (value) => {
-                this.plugin.settings.enableRegexSearch = value;
-                await this.plugin.saveSettings();
-            }));
-
-        // Enable fuzzy search setting
-        const enableFuzzySearchSetting = new Setting(containerEl)
-            .setName(i18n.t('enableFuzzySearch'))
-            .setDesc(''); // Clear default description
-        this.createFormattedText(enableFuzzySearchSetting.descEl, i18n.t('enableFuzzySearchDesc'));
-        enableFuzzySearchSetting.addToggle(toggle => toggle
-            .setValue(this.plugin.settings.enableFuzzySearch)
-            .onChange(async (value) => {
-                this.plugin.settings.enableFuzzySearch = value;
-                await this.plugin.saveSettings();
-            }));
-
-        // Debug logging settings section
-        new Setting(containerEl)
-            .setName('Debug and troubleshooting')
-            .setHeading();
-
-        // Debug log level setting
-        const debugLogLevelSetting = new Setting(containerEl)
-            .setName('Debug log level')
-            .setDesc(''); // Clear default description
-        this.createFormattedText(debugLogLevelSetting.descEl, 'Control how much logging information is shown in the developer console. `WARN` (default) shows only warnings and errors. `DEBUG` shows all logging for troubleshooting.');
-        debugLogLevelSetting.addDropdown(dropdown => dropdown
-            .addOption('0', 'DEBUG (All logs)')
-            .addOption('1', 'INFO (Info and above)')
-            .addOption('2', 'WARN (Warnings and errors only)')
-            .addOption('3', 'ERROR (Errors only)')
-            .addOption('4', 'NONE (No logs)')
-            .setValue(this.plugin.settings.debugLogLevel.toString())
-            .onChange(async (value) => {
-                this.plugin.settings.debugLogLevel = parseInt(value);
-                await this.plugin.saveSettings();
-                // Update logger immediately
-                const { logger } = await import('./logger');
-                logger.setLogLevel(parseInt(value));
-            }));
-
-        // Initialize button state
-        this.updateButtonState();
+    getSettingDefinitions(): SettingDefinitionItem[] {
+        return this.groups().map(group => ({ ...group, type: 'group', cls: 'emoji-settings' }));
     }
 
-    /**
-     * Validate URL or local file path format
-     */
-    private validateUrls(urlString: string): boolean {
-        const urls = urlString.split(',').map(url => url.trim()).filter(url => url.length > 0);
-
-        return urls.length > 0 && urls.every(url => {
-            // Check if it's a URL
-            try {
-                const parsedUrl = new URL(url);
-                return parsedUrl.protocol === 'http:' || parsedUrl.protocol === 'https:';
-            } catch {
-                // If not a URL, check if it's a valid file path (ends with .json)
-                return url.endsWith('.json');
-            }
-        });
-    }
-
-    /**
-     * Get description with current collection status
-     */
-    private getCollectionStatusDescription(): string {
-        let statusText = i18n.t('owoJsonUrlsDesc');
-
-        if (this.plugin.isEmojiManagerInitialized()) {
-            const collectionCount = this.plugin.emojiManager!.getAllCollections().length;
-            const emojiCount = this.plugin.emojiManager!.getTotalEmojiCount();
-
-            if (collectionCount > 0) {
-                statusText += ` Currently loaded: ${collectionCount} collections with ${emojiCount} emojis.`;
-            } else {
-                statusText += ' No collections currently loaded.';
-            }
-        } else {
-            statusText += ' Collections will be loaded when first needed.';
+    async setControlValue(key: string, value: unknown): Promise<void> {
+        const settings = this.plugin.settings;
+        if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, key)) return;
+        const fallback = DEFAULT_SETTINGS[key as Key];
+        if (typeof value !== typeof fallback) return;
+        Object.assign(settings, { [key]: value === '' ? fallback : value });
+        if (!settings.rememberLastCollection) {
+            settings.lastSelectedCollection = 'all';
         }
+        await this.plugin.saveSettings();
+    }
 
-        return statusText;
+    /** Pre-1.13 Obsidian uses the same row definitions through the imperative API. */
+    display(): void {
+        const { containerEl } = this;
+        containerEl.empty();
+        containerEl.addClass('emoji-settings');
+        for (const { heading, items } of this.groups()) {
+            if (heading) new Setting(containerEl).setName(heading).setHeading();
+            for (const item of items) {
+                const row = new Setting(containerEl).setName(item.name);
+                if (item.desc) row.setDesc(item.desc);
+                if ('render' in item) {
+                    item.render(row);
+                    continue;
+                }
+                const control = item.control;
+                const value = this.plugin.settings[control.key];
+                const change = (next: unknown) => this.setControlValue(control.key, next);
+                switch (control.type) {
+                    case 'toggle': row.addToggle(t => t.setValue(Boolean(value)).onChange(change)); break;
+                    case 'text': row.addText(t => t.setPlaceholder(control.placeholder).setValue(String(value)).onChange(change)); break;
+                    case 'textarea': row.addTextArea(t => t.setPlaceholder(control.placeholder).setValue(String(value)).onChange(change)); break;
+                    case 'slider': row.addSlider(t => t.setLimits(control.min, control.max, control.step)
+                        .setValue(Number(value)).onChange(change)); break;
+                }
+            }
+        }
     }
 
     /**
@@ -432,7 +169,7 @@ export class EmojiSelectorSettingTab extends PluginSettingTab {
         const newUrls = this.urlTextArea.value.trim();
 
         // Validate URLs before processing
-        if (newUrls && !this.validateUrls(newUrls)) {
+        if (newUrls && !this.parseUrls(newUrls).every(url => this.validateUrl(url))) {
             new Notice(i18n.t('invalidUrls'));
             return;
         }
@@ -450,8 +187,9 @@ export class EmojiSelectorSettingTab extends PluginSettingTab {
             if (this.urlTextArea) this.urlTextArea.value = this.plugin.settings.owoJsonUrls;
 
             // Get emoji manager and force reload emoji collections
-            const emojiManager = await this.plugin.getEmojiManagerForSettings();
-            await emojiManager.forceReload();
+            const emojiManager = this.plugin.emojiManager;
+            await emojiManager.refresh(true);
+            this.previewCache = null;
 
             // Update state
             this.hasUnsavedChanges = false;
@@ -465,10 +203,6 @@ export class EmojiSelectorSettingTab extends PluginSettingTab {
 
             new Notice(i18n.t('collectionsUpdateSuccess', collectionCount.toString(), emojiCount.toString()));
 
-            window.setTimeout(() => {
-                this.updateButtonState();
-            }, 2000);
-
         } catch (error) {
             console.error('Failed to update emoji collections:', error);
 
@@ -479,33 +213,29 @@ export class EmojiSelectorSettingTab extends PluginSettingTab {
             const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
             new Notice(i18n.t('collectionsUpdateFailed', errorMessage));
 
-            window.setTimeout(() => {
-                this.updateButtonState();
-            }, 3000);
+        } finally {
+            this.updateButtonState();
         }
     }
 
     /**
      * Render URL management section: add input, preview list, collapsible raw editor
      */
-    private renderUrlManagement(containerEl: HTMLElement): void {
-        // Add URL button row
-        const addUrlSetting = new Setting(containerEl)
-            .setName(i18n.t('owoJsonUrls'))
-            .addButton(btn => btn
-                .setButtonText(i18n.t('addUrl'))
-                .setCta()
-                .onClick(() => this.showAddUrlModal()));
-
+    private renderUrlManagement(row: Setting): void {
+        this.previewCache = null;
+        this.hasUnsavedChanges = false;
+        row.settingEl.addClass('emoji-pack-management');
+        row.addButton(btn => btn.setButtonText(i18n.t('addUrl')).setCta().onClick(() => this.showAddUrlModal()));
+        const containerEl = row.settingEl.createDiv('emoji-pack-list');
         // Preview list container with scroll
-        const previewContainer = containerEl.createDiv({ cls: 'emoji-url-preview-list' });
-        this.renderPreviewList(previewContainer);
+        const previewContainer = this.previewContainer = containerEl.createDiv({ cls: 'emoji-url-preview-list' });
+        void this.renderPreviewList(previewContainer);
 
         // Collapsible raw editor with description
         const editorToggle = new Setting(containerEl)
             .setName(i18n.t('editRawConfig'))
             .setDesc(i18n.t('editRawConfigDesc'));
-        
+
         const editorContainer = containerEl.createDiv({ cls: 'emoji-raw-editor hidden' });
         let isEditorVisible = false;
 
@@ -521,7 +251,7 @@ export class EmojiSelectorSettingTab extends PluginSettingTab {
         const rawSetting = new Setting(editorContainer);
         rawSetting.settingEl.addClass('emoji-setting-multiline');
         rawSetting.infoEl.remove(); // 移除空的 info 区域
-        
+
         const duplicateWarning = editorContainer.createDiv({ cls: 'emoji-duplicate-warning' });
 
         rawSetting.addTextArea(text => {
@@ -546,7 +276,7 @@ export class EmojiSelectorSettingTab extends PluginSettingTab {
                 .onClick(async () => {
                     await this.updateEmojiCollections();
                     duplicateWarning.textContent = '';
-                    this.renderPreviewList(previewContainer);
+                    void this.renderPreviewList(previewContainer);
                 });
         });
 
@@ -557,45 +287,41 @@ export class EmojiSelectorSettingTab extends PluginSettingTab {
      * Show modal to add new URLs
      */
     private showAddUrlModal(): void {
-        const self = this;
+        const add = (urls: string[]) => this.handleAddUrls(urls);
         const modal = new class extends Modal {
             private inputValue = '';
-            
+
             onOpen() {
                 this.titleEl.setText(i18n.t('addUrlTitle'));
                 const { contentEl } = this;
-                
+
                 // 说明文字
                 const descEl = contentEl.createEl('p', { cls: 'setting-item-description' });
                 descEl.createSpan({ text: i18n.t('addUrlDesc1') });
                 descEl.createEl('a', { text: 'emoticons.hzchu.top', href: 'https://emoticons.hzchu.top/', attr: { target: '_blank' } });
                 descEl.createSpan({ text: i18n.t('addUrlDesc2') });
-                
+
                 // 输入框
-                let textAreaEl: HTMLTextAreaElement;
                 new Setting(contentEl).addTextArea(text => {
-                    textAreaEl = text.inputEl;
+                    text.inputEl.addClass('emoji-add-input');
                     text.setPlaceholder(i18n.t('addUrlInputHint'));
                     text.inputEl.rows = 5;
-                    text.inputEl.style.width = '100%';
+                    text.inputEl.focus();
                     text.onChange(v => this.inputValue = v);
                 });
-                
-                // 自动聚焦
-                setTimeout(() => textAreaEl?.focus(), 50);
-                
+
                 // 按钮
                 new Setting(contentEl)
                     .addButton(btn => btn.setButtonText(i18n.t('cancel')).onClick(() => this.close()))
                     .addButton(btn => btn.setButtonText(i18n.t('confirm')).setCta().onClick(() => this.submit()));
             }
-            
+
             private async submit() {
                 const urls = this.inputValue.split(/[,\n]/).map(s => s.trim()).filter(Boolean);
                 this.close();
-                await self.handleAddUrls(urls);
+                await add(urls);
             }
-            
+
             onClose() { this.contentEl.empty(); }
         }(this.app);
         modal.open();
@@ -605,7 +331,7 @@ export class EmojiSelectorSettingTab extends PluginSettingTab {
      * Handle adding new URLs
      */
     private async handleAddUrls(urls: string[]): Promise<void> {
-        const valid = urls.filter(u => this.validateUrl(u));
+        const valid = [...new Set(urls.filter(u => this.validateUrl(u)))];
         if (valid.length === 0) { new Notice(i18n.t('invalidUrls')); return; }
         const existing = this.parseUrls(this.plugin.settings.owoJsonUrls);
         const newUrls = valid.filter(u => !existing.includes(u));
@@ -613,11 +339,13 @@ export class EmojiSelectorSettingTab extends PluginSettingTab {
         // 新 URL 添加到最前面
         this.plugin.settings.owoJsonUrls = [...newUrls, ...existing].join(',');
         await this.plugin.saveSettings();
-        const mgr = await this.plugin.getEmojiManagerForSettings();
-        const result = await mgr.addUrlsIncremental(newUrls);
-        new Notice(i18n.t('urlAdded', result.loaded.toString()));
+        const mgr = this.plugin.emojiManager;
+        await mgr.refresh();
+        const loaded = mgr.getCollectionPreviews().filter(p => newUrls.includes(p.url)).length;
+        new Notice(i18n.t('urlAdded', loaded.toString()));
         if (this.urlTextArea) this.urlTextArea.value = this.plugin.settings.owoJsonUrls;
-        this.display();
+        this.previewCache = null;
+        await this.renderPreviewList(this.previewContainer);
     }
 
     private parseUrls(urlString: string): string[] {
@@ -642,14 +370,15 @@ export class EmojiSelectorSettingTab extends PluginSettingTab {
         if (!this.previewCache) {
             this.previewCache = new Map();
             try {
-                const mgr = await this.plugin.getEmojiManagerForSettings();
+                const mgr = this.plugin.emojiManager;
                 if (mgr.getTotalEmojiCount() === 0) {
                     await mgr.loadEmojiCollections();
                 }
+                if (container !== this.previewContainer) return;
                 for (const p of mgr.getCollectionPreviews()) {
                     this.previewCache.set(p.url, p);
                 }
-            } catch (e) {}
+            } catch (error) { console.warn('Could not load previews', error); }
         }
 
         for (let i = 0; i < urls.length; i++) {
@@ -666,13 +395,13 @@ export class EmojiSelectorSettingTab extends PluginSettingTab {
                 e.preventDefault();
                 row.removeClass('drag-over');
                 const from = parseInt(e.dataTransfer?.getData('text/plain') || '-1');
-                if (from >= 0 && from !== i) {
+                if (from >= 0 && from < urls.length && from !== i) {
                     const arr = this.parseUrls(this.plugin.settings.owoJsonUrls);
                     const [item] = arr.splice(from, 1);
                     arr.splice(i, 0, item);
                     this.plugin.settings.owoJsonUrls = arr.join(',');
                     await this.plugin.saveSettings();
-                    try { (await this.plugin.getEmojiManagerForSettings()).reorderByUrls(arr); } catch {}
+                    await this.plugin.emojiManager.refresh();
                     if (this.urlTextArea) this.urlTextArea.value = this.plugin.settings.owoJsonUrls;
                     await this.renderPreviewList(container);
                 }
@@ -681,7 +410,7 @@ export class EmojiSelectorSettingTab extends PluginSettingTab {
             // Preview image
             const thumbEl = row.createDiv({ cls: 'emoji-url-thumb-wrap' });
             if (info?.preview) {
-                const img = thumbEl.createEl('img', { cls: 'emoji-url-thumb', attr: { src: this.encodeImageUrl(info.preview) } });
+                const img = thumbEl.createEl('img', { cls: 'emoji-url-thumb', attr: { alt: '', loading: 'lazy', decoding: 'async', src: this.encodeImageUrl(info.preview) } });
                 img.onerror = () => { img.remove(); thumbEl.createDiv({ cls: 'emoji-url-thumb-placeholder', text: '📦' }); };
             } else {
                 thumbEl.createDiv({ cls: 'emoji-url-thumb-placeholder', text: info ? '📦' : '⏳' });
@@ -693,7 +422,7 @@ export class EmojiSelectorSettingTab extends PluginSettingTab {
             if (info) infoDiv.createDiv({ cls: 'emoji-url-meta', text: i18n.t('emojiCount', info.count.toString()) });
 
             // Delete button only
-            row.createEl('button', { text: '✕', cls: 'emoji-url-btn emoji-url-btn-danger', attr: { title: i18n.t('remove') } }).onclick = () => this.removeUrlAt(container, i, url);
+            row.createEl('button', { text: '✕', cls: 'emoji-url-btn emoji-url-btn-danger', attr: { title: i18n.t('remove') } }).onclick = () => this.removeUrlAt(container, i);
         }
     }
 
@@ -704,13 +433,13 @@ export class EmojiSelectorSettingTab extends PluginSettingTab {
         } catch { return url; }
     }
 
-    private async removeUrlAt(container: HTMLElement, i: number, url: string): Promise<void> {
+    private async removeUrlAt(container: HTMLElement, i: number): Promise<void> {
         const scrollTop = container.scrollTop;
         const urls = this.parseUrls(this.plugin.settings.owoJsonUrls);
         urls.splice(i, 1);
         this.plugin.settings.owoJsonUrls = urls.join(',');
         await this.plugin.saveSettings();
-        try { await (await this.plugin.getEmojiManagerForSettings()).removeUrl(url); } catch {}
+        await this.plugin.emojiManager.refresh();
         new Notice(i18n.t('urlRemoved'));
         if (this.urlTextArea) this.urlTextArea.value = this.plugin.settings.owoJsonUrls;
         await this.renderPreviewList(container);
@@ -724,7 +453,7 @@ export class EmojiSelectorSettingTab extends PluginSettingTab {
         try {
             const parsed = new URL(url);
             // 只编码路径部分，保留协议和域名
-            parsed.pathname = parsed.pathname.split('/').map(segment => 
+            parsed.pathname = parsed.pathname.split('/').map(segment =>
                 encodeURIComponent(decodeURIComponent(segment))
             ).join('/');
             return parsed.toString();

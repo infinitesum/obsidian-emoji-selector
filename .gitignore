@@ -1,12 +1,15 @@
 # Logs
 *.log
 npm-debug.log*
+pnpm-debug.log*
 
 # Dependency directories
 node_modules/
+.pnpm-store/
 
 # Build outputs
 main.js
+dist/
 *.tsbuildinfo
 
 # Plugin development

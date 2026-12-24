@@ -51,7 +51,7 @@ export class Logger {
      */
     debug(message: string, ...args: unknown[]): void {
         if (this.logLevel <= LogLevel.DEBUG) {
-            console.log(`${this.prefix} [DEBUG]`, message, ...args);
+            console.debug(`${this.prefix} [DEBUG]`, message, ...args);
         }
     }
 
@@ -60,7 +60,7 @@ export class Logger {
      */
     info(message: string, ...args: unknown[]): void {
         if (this.logLevel <= LogLevel.INFO) {
-            console.log(`${this.prefix} [INFO]`, message, ...args);
+            console.debug(`${this.prefix} [INFO]`, message, ...args);
         }
     }
 
@@ -87,9 +87,8 @@ export class Logger {
      */
     performanceGroup(title: string, callback: () => void): void {
         if (this.logLevel <= LogLevel.DEBUG) {
-            console.group(`${this.prefix} ${title}`);
+            this.debug(title);
             callback();
-            console.groupEnd();
         }
     }
 
@@ -98,7 +97,7 @@ export class Logger {
      */
     benchmark(message: string, ...args: unknown[]): void {
         if (this.logLevel <= LogLevel.DEBUG) {
-            console.log(`${this.prefix} [BENCHMARK]`, message, ...args);
+            console.debug(`${this.prefix} [BENCHMARK]`, message, ...args);
         }
     }
 }

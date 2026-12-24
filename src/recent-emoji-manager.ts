@@ -9,17 +9,17 @@ export class RecentEmojiManager {
     private entries: Map<string, RecentEmojiEntry> = new Map();
     private order: string[] = [];
     private maxSize: number;
-    private saveData: (data: unknown) => Promise<void>;
+    private saveData: (data: { recentEmojis: RecentEmojisData }) => Promise<void>;
     private loadData: () => Promise<unknown>;
     private isInitialized: boolean = false;
     private saveQueue: Promise<void> = Promise.resolve();
 
     constructor(
         maxSize: number,
-        saveData: (data: unknown) => Promise<void>,
+        saveData: (data: { recentEmojis: RecentEmojisData }) => Promise<void>,
         loadData: () => Promise<unknown>
     ) {
-        this.maxSize = maxSize;
+        this.maxSize = Math.max(1, maxSize);
         this.saveData = saveData;
         this.loadData = loadData;
     }
@@ -167,7 +167,7 @@ export class RecentEmojiManager {
     async updateMaxSize(newMaxSize: number): Promise<void> {
         await this.initialize();
 
-        this.maxSize = newMaxSize;
+        this.maxSize = Math.max(1, newMaxSize);
 
         // Trim if current size exceeds new max
         while (this.order.length > this.maxSize) {
@@ -284,8 +284,6 @@ export class RecentEmojiManager {
      */
     private async performSave(): Promise<void> {
         try {
-            const existingData = await this.loadData();
-
             // Convert Map to plain object more explicitly
             const entriesObj: Record<string, RecentEmojiEntry> = {};
             for (const [key, value] of this.entries) {
@@ -301,12 +299,7 @@ export class RecentEmojiManager {
                 order: [...this.order]
             };
 
-            const updatedData = {
-                ...(existingData as Record<string, unknown>),
-                recentEmojis: recentData
-            };
-
-            await this.saveData(updatedData);
+            await this.saveData({ recentEmojis: recentData });
         } catch (error) {
             console.error('Failed to persist recent emojis:', error);
         }

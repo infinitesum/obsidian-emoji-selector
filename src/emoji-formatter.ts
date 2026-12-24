@@ -1,14 +1,20 @@
-import { EmojiItem, EmojiSelectorSettings } from './types';
+import type { EmojiItem, EmojiSelectorSettings } from './types';
 
 /**
  * Utility class for formatting emoji output
  * Shared between main plugin and emoji-suggest
  */
 export class EmojiFormatter {
+    static formatInsertion(emoji: EmojiItem, settings: EmojiSelectorSettings, multi = false): string {
+        const space = multi ? settings.addSpaceAfterEmojiInMultiSelect : settings.addSpaceAfterEmoji;
+        return this.generateEmojiHtml(emoji, settings) + (space ? ' ' : '');
+    }
+
     /**
      * Generate HTML/Wiki-link for emoji insertion
      */
     public static generateEmojiHtml(emoji: EmojiItem, settings: EmojiSelectorSettings): string {
+        if (emoji.type !== 'image' && !settings.customEmojiTemplate) return emoji.icon;
         // 判断是否为本地图片：有 originalPath 且不是远程 URL
         const isLocalImage = emoji.originalPath && 
             !emoji.originalPath.startsWith('http://') && 
@@ -62,12 +68,8 @@ export class EmojiFormatter {
             fullfilename: fullfilename
         };
 
-        let result = template;
-        for (const [key, value] of Object.entries(variables)) {
-            result = result.split(`{${key}}`).join(value);
-        }
-
-        return result;
+        return template.replace(/\{(\w+)\}/g, (token: string, key: string) =>
+            Object.prototype.hasOwnProperty.call(variables, key) ? variables[key] : token);
     }
 
     /**
@@ -81,7 +83,7 @@ export class EmojiFormatter {
                 if (parsedUrl.protocol === 'http:' || parsedUrl.protocol === 'https:') {
                     return parsedUrl.toString();
                 }
-            } catch (error) {
+            } catch {
                 console.warn('Invalid emoji URL:', url);
                 return '';
             }
