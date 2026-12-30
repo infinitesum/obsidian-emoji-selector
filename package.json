@@ -1,7 +1,7 @@
 {
   "name": "obsidian-emoji-selector",
   "packageManager": "pnpm@11.28.7",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Insert custom emojis from OWO format collections with quick search, auto-suggestions, and customizable templates for Obsidian",
   "main": "main.js",
   "scripts": {

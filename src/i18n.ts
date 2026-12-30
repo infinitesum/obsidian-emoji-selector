@@ -78,6 +78,7 @@ export interface I18nStrings {
     recent: string;
     random: string;
     reshuffle: string;
+    previousRandom: string;
     moreRandom: string;
     enableRandomEmojis: string;
     enableRandomEmojisDesc: string;
@@ -189,6 +190,7 @@ const EN_STRINGS: I18nStrings = {
     recent: 'Recent',
     random: 'Random emojis',
     reshuffle: 'Shuffle random emojis',
+    previousRandom: 'Previous random emojis',
     moreRandom: 'More random emojis',
     enableRandomEmojis: 'Show random emoji strip',
     enableRandomEmojisDesc: 'Swipe left above the tabs to browse a continuous mix of emojis from all packs.',
@@ -300,6 +302,7 @@ const ZH_CN_STRINGS: I18nStrings = {
     recent: '最近',
     random: '随机表情',
     reshuffle: '随机换一批',
+    previousRandom: '向左翻页',
     moreRandom: '更多随机表情',
     enableRandomEmojis: '显示随机表情条',
     enableRandomEmojisDesc: '在表情包标签上方显示一排随机表情，向左滑动可持续浏览所有表情包。',

@@ -61,7 +61,7 @@ Click the toolbar icon or use command palette to search for "Emoji Selector"
 
 ### Random emoji strip
 
-Swipe left on the row above the pack tabs to keep browsing. You can also drag with a mouse, use a trackpad or scroll wheel, or click the right arrow. Click the shuffle icon on the left for a fresh mix.
+Swipe left on the row above the pack tabs to keep browsing. You can also drag with a mouse, use a trackpad or scroll wheel, or click the right arrow. The left button shuffles the emojis at the start of the row. As you browse, it turns into a left arrow to go back one page.
 
 Each round shows every loaded emoji once in a shuffled order. Search and tab changes affect only the grid. The strip uses the same templates, spacing, multi-select mode and recent history as the grid.
 

@@ -15,6 +15,8 @@ export class RandomEmojiStrip {
     private readonly observer: ResizeObserver;
     private readonly cells = new Map<number, HTMLButtonElement>();
     private feed: RandomEmojiFeed;
+    private readonly leftButton: HTMLButtonElement;
+    private canScrollLeft = false;
     private dragging = false;
 
     constructor(
@@ -29,7 +31,11 @@ export class RandomEmojiStrip {
         this.root.setAttribute('aria-label', i18n.t('random'));
         before.before(this.root);
         this.feed = new RandomEmojiFeed(items);
-        this.addButton('shuffle', i18n.t('reshuffle'), () => {
+        this.leftButton = this.addButton('shuffle', i18n.t('reshuffle'), () => {
+            if (this.canScrollLeft) {
+                this.viewport.scrollLeft -= this.pageWidth;
+                return;
+            }
             this.feed = new RandomEmojiFeed(items);
             this.cells.clear();
             this.track.empty();
@@ -40,7 +46,7 @@ export class RandomEmojiStrip {
         this.track = this.viewport.createDiv('emoji-random-track');
         this.track.style.setProperty('--emoji-strip-step', STEP + 'px');
         this.addButton('chevron-right', i18n.t('moreRandom'), () => {
-            this.viewport.scrollLeft += Math.max(1, Math.floor(this.viewport.clientWidth / STEP)) * STEP;
+            this.viewport.scrollLeft += this.pageWidth;
         });
         this.viewport.addEventListener('scroll', this.render, { passive: true });
         this.viewport.addEventListener('wheel', this.wheel, { passive: false });
@@ -65,18 +71,31 @@ export class RandomEmojiStrip {
         this.cells.get(first)?.focus({ preventScroll: true });
     }
 
-    private addButton(icon: string, title: string, action: () => void): void {
+    private get pageWidth(): number {
+        return Math.max(1, Math.floor(this.viewport.clientWidth / STEP)) * STEP;
+    }
+
+    private addButton(icon: string, title: string, action: () => void): HTMLButtonElement {
         const button = this.root.createEl('button', {
             cls: 'emoji-strip-action', attr: { type: 'button', 'aria-label': title, title }
         });
         setIcon(button, icon);
         button.addEventListener('click', action);
+        return button;
     }
 
     private readonly render = (): void => {
         const width = this.viewport.clientWidth;
         if (!width) return;
         const left = Math.max(0, this.viewport.scrollLeft);
+        const canScrollLeft = left > 0;
+        if (this.canScrollLeft !== canScrollLeft) {
+            this.canScrollLeft = canScrollLeft;
+            const title = i18n.t(canScrollLeft ? 'previousRandom' : 'reshuffle');
+            this.leftButton.title = title;
+            this.leftButton.setAttribute('aria-label', title);
+            setIcon(this.leftButton, canScrollLeft ? 'chevron-left' : 'shuffle');
+        }
         const first = this.feed.start + Math.floor(left / STEP);
         const page = Math.ceil(width / STEP) + 1;
         const oldStart = this.feed.start;
